@@ -33,6 +33,7 @@ class Message:
     cwd_label: str | None
     spoken_text: str
     transcript: str
+    feature_tag: str | None = None  # short Haiku-derived label, e.g. "spark survey"
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     created_at: int = field(default_factory=_now_ms)
     played_at: int | None = None
@@ -50,7 +51,8 @@ CREATE TABLE IF NOT EXISTS messages (
   cwd_label   TEXT,
   spoken_text TEXT NOT NULL,
   transcript  TEXT NOT NULL,
-  audio_path  TEXT
+  audio_path  TEXT,
+  feature_tag TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_created
@@ -102,6 +104,16 @@ def init_db(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with _connect(db_path) as conn:
         conn.executescript(_SCHEMA)
+        # Idempotent column adds — sqlite has no IF NOT EXISTS for ADD COLUMN,
+        # so we swallow the duplicate-column error.
+        for col_sql in [
+            "ALTER TABLE messages ADD COLUMN feature_tag TEXT",
+        ]:
+            try:
+                conn.execute(col_sql)
+            except sqlite3.OperationalError as err:
+                if "duplicate column" not in str(err).lower():
+                    raise
 
 
 def insert_message(db_path: Path, msg: Message) -> str:
@@ -110,8 +122,8 @@ def insert_message(db_path: Path, msg: Message) -> str:
             """
             INSERT INTO messages
               (id, created_at, played_at, session_id, skill, branch, cwd_label,
-               spoken_text, transcript, audio_path)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               spoken_text, transcript, audio_path, feature_tag)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 msg.id,
@@ -124,6 +136,7 @@ def insert_message(db_path: Path, msg: Message) -> str:
                 msg.spoken_text,
                 msg.transcript,
                 msg.audio_path,
+                msg.feature_tag,
             ),
         )
     return msg.id
@@ -141,6 +154,7 @@ def _row_to_message(row: sqlite3.Row) -> Message:
         spoken_text=row["spoken_text"],
         transcript=row["transcript"],
         audio_path=row["audio_path"],
+        feature_tag=row["feature_tag"] if "feature_tag" in row.keys() else None,
     )
 
 

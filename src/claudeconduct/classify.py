@@ -118,6 +118,58 @@ def _strip_quotes(text: str) -> str:
     return text
 
 
+_TAG_PROMPT = (
+    "Read this assistant reply and return a 2-3 word feature label that "
+    "describes WHAT the work is about (not what happened in this turn). "
+    "Lowercase. No punctuation. No filler like 'the' or 'a'. Examples: "
+    "'spark survey', 'auth callback', 'release pipeline', 'hubspot sync'. "
+    "If the reply is just an acknowledgement with no feature context, "
+    "return the literal word 'general'. Output ONLY the label, nothing else.\n\n"
+    "<reply>\n{text}\n</reply>\n\n"
+    "Label:"
+)
+
+
+def feature_tag(
+    reply_text: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 8.0,
+) -> str:
+    """Return a 2-3 word feature label for the menu bar row context."""
+    api_key = api_key or get_api_key()
+    if not api_key or not reply_text.strip():
+        return "general"
+    body = {
+        "model": _MODEL,
+        "max_tokens": 30,
+        "messages": [{"role": "user", "content": _TAG_PROMPT.format(text=reply_text)}],
+    }
+    try:
+        resp = httpx.post(
+            _API_URL,
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+            json=body,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        text = data["content"][0]["text"].strip().lower()
+        text = _strip_quotes(text)
+        # Defensive cleanup: kill quotes, periods, anything beyond first line.
+        text = text.split("\n")[0].strip().strip(".'\" ")
+        # Cap at 4 words; Haiku occasionally over-elaborates.
+        words = text.split()
+        return " ".join(words[:4]) or "general"
+    except (httpx.HTTPError, KeyError, IndexError, ValueError) as err:
+        logger.warning("haiku feature_tag failed: %s", err)
+        return "general"
+
+
 def _truncate_fallback(reply_text: str, tag: str | None) -> str:
     flat = re.sub(r"\s+", " ", reply_text).strip()
     words = flat.split()

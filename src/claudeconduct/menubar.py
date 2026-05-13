@@ -62,12 +62,17 @@ def _format_age(created_at_ms: int) -> str:
 
 
 def _format_label(msg: dict[str, Any]) -> str:
-    # Prefer the branch if we have one — it's the actual feature in flight.
-    # Fall back to skill, then cwd_label.
+    # Order of preference:
+    #   1. Haiku-derived feature_tag — what the work is ABOUT.
+    #   2. branch — only useful when feature_tag is missing.
+    #   3. skill / cwd_label — last resort.
+    feature_tag = msg.get("feature_tag")
     branch = msg.get("branch")
     skill = msg.get("skill")
     cwd_label = msg.get("cwd_label")
-    if branch:
+    if feature_tag:
+        context = feature_tag
+    elif branch:
         context = branch
     elif skill and cwd_label:
         context = f"{skill} / {cwd_label}"

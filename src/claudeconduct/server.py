@@ -43,6 +43,7 @@ class MessageView(BaseModel):
     cwd_label: str | None
     spoken_text: str
     transcript: str
+    feature_tag: str | None = None
 
     @classmethod
     def from_message(cls, msg: db.Message) -> "MessageView":
@@ -56,12 +57,14 @@ class MessageView(BaseModel):
             cwd_label=msg.cwd_label,
             spoken_text=msg.spoken_text,
             transcript=msg.transcript,
+            feature_tag=msg.feature_tag,
         )
 
 
 class IngestResponse(BaseModel):
     id: str
     spoken_text: str
+    feature_tag: str | None = None
 
 
 class UnreadResponse(BaseModel):
@@ -82,6 +85,7 @@ def create_app(
     db_path: Path | None = None,
     player: Player | None = None,
     summariser=classify.summarise,
+    tagger=classify.feature_tag,
 ) -> FastAPI:
     """Build a fully-wired FastAPI app. Pass a stub player + summariser in tests."""
     db_path = db_path or DEFAULT_DB_PATH
@@ -103,9 +107,18 @@ def create_app(
 
     @app.post("/messages", response_model=IngestResponse)
     async def ingest(req: IngestRequest) -> IngestResponse:
-        spoken = req.spoken_text or await asyncio.to_thread(
-            summariser, req.transcript, _build_tag(req)
-        )
+        # Run summariser + tagger in parallel — both are independent Haiku
+        # calls. Halves the time spent waiting on the API.
+        tag_task = asyncio.to_thread(tagger, req.transcript)
+        if req.spoken_text:
+            tag = await tag_task
+            spoken = req.spoken_text
+        else:
+            spoken, tag = await asyncio.gather(
+                asyncio.to_thread(summariser, req.transcript, _build_tag(req)),
+                tag_task,
+            )
+
         msg = db.Message(
             session_id=req.session_id,
             skill=req.skill,
@@ -113,10 +126,14 @@ def create_app(
             cwd_label=req.cwd_label,
             spoken_text=spoken,
             transcript=req.transcript,
+            feature_tag=tag,
         )
         msg_id = db.insert_message(db_path, msg)
-        logger.info("queued message %s (skill=%s, branch=%s)", msg_id, req.skill, req.branch)
-        return IngestResponse(id=msg_id, spoken_text=spoken)
+        logger.info(
+            "queued message %s (feature=%s, skill=%s, branch=%s)",
+            msg_id, tag, req.skill, req.branch,
+        )
+        return IngestResponse(id=msg_id, spoken_text=spoken, feature_tag=tag)
 
     @app.get("/messages", response_model=list[MessageView])
     async def list_endpoint(q: str | None = None, limit: int = 100) -> list[MessageView]:
