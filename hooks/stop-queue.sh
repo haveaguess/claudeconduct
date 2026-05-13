@@ -170,8 +170,30 @@ if [[ -z "$ASSISTANT_TEXT" ]]; then
   exit 0
 fi
 
-# --- 5. Build POST body and send ---------------------------------------
-PAYLOAD=$(HOOK_INPUT="$HOOK_INPUT" ASSISTANT_TEXT="$ASSISTANT_TEXT" python3 <<'PY' 2>/dev/null || true
+# --- 5. Get current git branch (best effort, separate from python heredoc) ---
+HOOK_CWD=$(echo "$HOOK_INPUT" | python3 -c "
+import json, sys
+try:
+    print(json.load(sys.stdin).get('cwd', ''))
+except Exception:
+    pass
+" 2>/dev/null || true)
+
+GIT_BRANCH=""
+if [[ -n "$HOOK_CWD" && -d "$HOOK_CWD" ]]; then
+  GIT_BRANCH=$(git -C "$HOOK_CWD" branch --show-current 2>/dev/null || true)
+fi
+
+# --- 6. Build POST body and send ---------------------------------------
+# Labelling logic:
+#   - If the cwd is under .../worktrees/<name>/, prefer <name> as the label
+#     (that IS the feature branch's friendly name).
+#   - Otherwise, prefer the git branch (so "main" sessions get tagged "main"
+#     instead of the repo name, and feature branches without a worktree get
+#     their real branch name).
+#   - Last resort: cwd basename. Used when not in a git repo.
+PAYLOAD=$(HOOK_INPUT="$HOOK_INPUT" ASSISTANT_TEXT="$ASSISTANT_TEXT" \
+          GIT_BRANCH="$GIT_BRANCH" python3 <<'PY' 2>/dev/null || true
 import json, os
 GENERIC = {'Users', 'benritchie', 'Documents', 'GitHub', 'home', 'src',
            'code', 'repos', 'workspaces'}
@@ -182,11 +204,16 @@ except Exception:
 
 cwd = d.get('cwd') or ''
 parts = [p for p in cwd.split('/') if p]
-cwd_label = ''
+branch = (os.environ.get('GIT_BRANCH') or '').strip() or None
+
+cwd_label = None
 if 'worktrees' in parts:
     i = parts.index('worktrees')
     if i + 1 < len(parts):
         cwd_label = parts[i + 1].replace('_', ' ').replace('-', ' ')
+elif branch:
+    # Plain repo checkout — branch is more informative than repo name.
+    cwd_label = branch.replace('_', ' ').replace('-', ' ').replace('/', ' / ')
 if not cwd_label:
     for seg in reversed(parts):
         if seg and seg not in GENERIC:
@@ -195,13 +222,11 @@ if not cwd_label:
 
 session_id = d.get('session_id') or 'unknown'
 
-# Skill hint: hook events don't surface it, but the transcript can. Leave
-# None for v1 — server will fall back to cwd_label for the tag.
 body = {
     'session_id': session_id,
     'transcript': os.environ['ASSISTANT_TEXT'],
     'cwd_label': cwd_label or None,
-    'branch': None,  # could shell out to git here; punt for v1
+    'branch': branch,
     'skill': None,
 }
 print(json.dumps(body))

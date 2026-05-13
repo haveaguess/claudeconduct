@@ -62,14 +62,37 @@ def _format_age(created_at_ms: int) -> str:
 
 
 def _format_label(msg: dict[str, Any]) -> str:
-    parts = [p for p in (msg.get("skill"), msg.get("branch") or msg.get("cwd_label")) if p]
-    context = " / ".join(parts) if parts else "claude code"
+    # Prefer the branch if we have one — it's the actual feature in flight.
+    # Fall back to skill, then cwd_label.
+    branch = msg.get("branch")
+    skill = msg.get("skill")
+    cwd_label = msg.get("cwd_label")
+    if branch:
+        context = branch
+    elif skill and cwd_label:
+        context = f"{skill} / {cwd_label}"
+    else:
+        context = skill or cwd_label or "claude code"
+
     age = _format_age(msg["created_at"])
-    spoken = msg["spoken_text"]
+    spoken = _strip_redundant_prefix(msg["spoken_text"], context)
     if len(spoken) > 70:
         spoken = spoken[:67] + "…"
     marker = "•" if msg.get("played_at") is None else " "
     return f"{marker} {context}  {age}  —  {spoken}"
+
+
+def _strip_redundant_prefix(spoken: str, context: str) -> str:
+    """Drop the leading '<tag>: ' from the spoken text if it just echoes the
+    context label (case- and space-insensitive). The audio prefix is useful
+    out loud — in the menu bar it's just duplication."""
+    if ":" not in spoken:
+        return spoken
+    head, rest = spoken.split(":", 1)
+    norm = lambda s: "".join(ch for ch in s.lower() if ch.isalnum())
+    if norm(head) and norm(head) in norm(context):
+        return rest.lstrip()
+    return spoken
 
 
 class ClaudeConductApp(rumps.App):
