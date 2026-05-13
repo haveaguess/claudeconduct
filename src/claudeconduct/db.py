@@ -84,9 +84,16 @@ END;
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path)
+    try:
+        conn = sqlite3.connect(db_path)
+    except sqlite3.OperationalError as err:
+        raise sqlite3.OperationalError(f"{err} (path={db_path})") from err
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    # NOT using WAL — under launchd, creating the -wal / -shm sidecar files
+    # sometimes hits TCC and the connection then errors with "unable to open
+    # database file" on subsequent connects. Plain rollback journal works fine
+    # for a single-writer server.
+    conn.execute("PRAGMA journal_mode=DELETE")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 

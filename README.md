@@ -18,14 +18,18 @@ cd claudeconduct
 
 Install:
 - Adds a `stop-queue.sh` Stop hook alongside the existing TTS hook
-- Starts a FastAPI server on `127.0.0.1:8891` via launchd
-- Starts the menu bar app on login
+- Installs a runtime venv at `~/.grobot/venv/` (outside `~/Documents/` so launchd can read it)
+- Starts the menu bar app on login via launchd — the FastAPI server runs *inside* the menu bar process on `127.0.0.1:8891`
 
 Uninstall:
 
 ```bash
 ./scripts/uninstall.sh
 ```
+
+### Why the server lives inside the menu bar
+
+macOS 26+ withholds audio session access from launchd-spawned agents. A standalone server would decode mp3 fine but produce no sound. Running uvicorn on a background thread inside the menu bar process gives `ffplay` the same audio session as the menu bar itself, which has one. Coupling cost: a server crash takes the menu bar with it. Worth it for a personal tool.
 
 ## Layout
 

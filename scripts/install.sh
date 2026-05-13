@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
-# Idempotent installer:
-#   - ensures ~/.grobot/ exists
+# Idempotent installer for claudeconduct.
+#
+# What it does:
+#   - creates ~/.grobot/{venv, assets}
+#   - installs the project into the runtime venv
+#   - copies menu bar icons to ~/.grobot/assets/
 #   - symlinks hooks/stop-queue.sh into ~/.claude/hooks/
 #   - adds a second Stop entry to ~/.claude/settings.json (if not already there)
-#   - installs launchd plists for server + menu bar
+#   - installs the menu bar launchd plist (which runs the embedded server too)
+#
+# Why ~/.grobot/ instead of the repo directory:
+#   macOS TCC blocks launchd-spawned processes from reading files under
+#   ~/Documents/, ~/Desktop/, ~/Downloads/. The runtime venv has to live
+#   outside those protected paths.
+#
+# Why the menu bar runs the server:
+#   macOS 26+ withholds audio session access from launchd-spawned agents.
+#   ffplay decodes mp3 but produces no sound. Running uvicorn inside the
+#   menu bar process gives ffplay the same audio session as the menu bar.
 #
 # Safe to re-run. Doesn't touch ~/.claude/hooks/stop-tts.sh.
 
@@ -14,22 +28,28 @@ HOOK_SRC="$REPO/hooks/stop-queue.sh"
 HOOK_DST="$HOME/.claude/hooks/stop-queue.sh"
 SETTINGS="$HOME/.claude/settings.json"
 LAUNCHD_DIR="$HOME/Library/LaunchAgents"
-SERVER_PLIST_SRC="$REPO/launchd/com.claudeconduct.server.plist"
-SERVER_PLIST_DST="$LAUNCHD_DIR/com.claudeconduct.server.plist"
 MENUBAR_PLIST_SRC="$REPO/launchd/com.claudeconduct.menubar.plist"
 MENUBAR_PLIST_DST="$LAUNCHD_DIR/com.claudeconduct.menubar.plist"
 
-# --- 0. Sanity check virtualenv ----------------------------------------------
-if [[ ! -x "$REPO/.venv/bin/claudeconduct-server" ]]; then
-  echo "→ creating venv and installing project"
-  python3 -m venv "$REPO/.venv"
-  "$REPO/.venv/bin/pip" install -q -e "$REPO"
+# --- 0. Runtime dirs outside ~/Documents -----------------------------------
+mkdir -p "$HOME/.grobot" "$HOME/.grobot/assets" \
+         "$HOME/.claude/hooks" "$HOME/.claude/logs" "$LAUNCHD_DIR"
+
+# --- 1. Runtime venv at ~/.grobot/venv -------------------------------------
+if [[ ! -x "$HOME/.grobot/venv/bin/claudeconduct-menubar" ]]; then
+  echo "→ creating runtime venv at ~/.grobot/venv"
+  python3 -m venv "$HOME/.grobot/venv"
 fi
+echo "→ installing claudeconduct into runtime venv"
+"$HOME/.grobot/venv/bin/pip" install -q --force-reinstall --no-deps "$REPO"
+"$HOME/.grobot/venv/bin/pip" install -q "$REPO" >/dev/null
 
-# --- 1. Runtime state dir ----------------------------------------------------
-mkdir -p "$HOME/.grobot" "$HOME/.claude/hooks" "$HOME/.claude/logs" "$LAUNCHD_DIR"
+# --- 2. Copy menu bar icons (must be outside ~/Documents) ------------------
+cp "$REPO/assets/icon-active.png" "$HOME/.grobot/assets/"
+cp "$REPO/assets/icon-empty-template.png" "$HOME/.grobot/assets/"
+echo "→ copied icons to ~/.grobot/assets"
 
-# --- 2. Symlink the hook -----------------------------------------------------
+# --- 3. Symlink the hook ---------------------------------------------------
 if [[ -L "$HOOK_DST" ]]; then
   echo "→ hook symlink already in place: $HOOK_DST"
 elif [[ -e "$HOOK_DST" ]]; then
@@ -40,7 +60,7 @@ else
   echo "→ linked $HOOK_DST → $HOOK_SRC"
 fi
 
-# --- 3. Patch settings.json (idempotent) -------------------------------------
+# --- 4. Patch settings.json (idempotent) -----------------------------------
 python3 - "$SETTINGS" "$HOOK_DST" <<'PY'
 import json, os, sys
 from pathlib import Path
@@ -56,7 +76,6 @@ else:
 hooks = settings.setdefault('hooks', {})
 stops = hooks.setdefault('Stop', [])
 
-# Walk existing entries — bail if any inner hook already points at our script.
 def already_installed(stops):
     for entry in stops:
         for h in entry.get('hooks', []) or []:
@@ -75,31 +94,27 @@ else:
     print(f"→ added stop-queue.sh Stop hook to {settings_path}")
 PY
 
-# --- 4. Render launchd plists with paths and load them -----------------------
-render_plist() {
-  local src="$1"
-  local dst="$2"
-  sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" "$src" > "$dst"
-  echo "→ wrote $dst"
-}
+# --- 5. Render the menu bar plist and load it ------------------------------
+sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" \
+    "$MENUBAR_PLIST_SRC" > "$MENUBAR_PLIST_DST"
+echo "→ wrote $MENUBAR_PLIST_DST"
 
-reload_plist() {
-  local label="$1"
-  local path="$2"
-  launchctl unload "$path" 2>/dev/null || true
-  launchctl load "$path"
-  echo "→ loaded $label"
-}
+launchctl bootout "gui/$(id -u)/com.claudeconduct.menubar" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$MENUBAR_PLIST_DST"
+echo "→ loaded com.claudeconduct.menubar (server runs in-process)"
 
-render_plist "$SERVER_PLIST_SRC" "$SERVER_PLIST_DST"
-render_plist "$MENUBAR_PLIST_SRC" "$MENUBAR_PLIST_DST"
-reload_plist com.claudeconduct.server "$SERVER_PLIST_DST"
-reload_plist com.claudeconduct.menubar "$MENUBAR_PLIST_DST"
+# --- 6. Also clean up any stray standalone-server plist from older installs
+OLD_SERVER_PLIST="$LAUNCHD_DIR/com.claudeconduct.server.plist"
+if [[ -f "$OLD_SERVER_PLIST" ]]; then
+  launchctl bootout "gui/$(id -u)/com.claudeconduct.server" 2>/dev/null || true
+  rm "$OLD_SERVER_PLIST"
+  echo "→ removed legacy $OLD_SERVER_PLIST (server is now embedded)"
+fi
 
 echo
 echo "✓ claudeconduct installed."
-echo "  Server log:  $HOME/.grobot/server.log"
 echo "  Menubar log: $HOME/.grobot/menubar.log"
 echo "  Hook log:    $HOME/.claude/logs/stop-queue.log"
 echo
-echo "Roll back by commenting out the stop-queue.sh entry in $SETTINGS."
+echo "Roll back: comment out the stop-queue.sh entry in $SETTINGS,"
+echo "           then re-run scripts/uninstall.sh to remove the menu bar."

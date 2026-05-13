@@ -1,29 +1,50 @@
 """rumps menu bar app — displays the queue and dispatches playback.
 
-The app polls the server every few seconds for `unread` count + the list of
-messages. Click a row → POST /play. Click "Play all" → POST /play-all. The
-icon swaps to the template (greyscale/auto-inverted) image when the queue is
-empty.
+Embedded server: the server runs inside this process (uvicorn on a daemon
+thread) rather than as a separate launchd agent. Macros: launchd-spawned
+agents on macOS 26+ can decode audio through ffplay but produce no sound
+because they lack an audio session. Running both inside the foreground-
+launched menu bar process gives ffplay the same audio session as Terminal.
+
+Threading: polling runs on a rumps.Timer, which fires on the main run loop.
+AppKit's NSMenu is main-thread-only, so we MUST NOT touch self.menu from a
+background thread (will crash with EXC_BREAKPOINT). Network and audio calls
+that block (POST /play) can run in a worker thread; they just must not write
+to the menu themselves — they trigger a follow-up refresh via the same timer.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 import rumps  # type: ignore[import-untyped]
+import uvicorn
+
+from .server import create_app
 
 logger = logging.getLogger(__name__)
 
 SERVER_URL = os.environ.get("CLAUDECONDUCT_URL", "http://127.0.0.1:8891")
 POLL_INTERVAL_SEC = float(os.environ.get("CLAUDECONDUCT_POLL", "3.0"))
-ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets"
+
+
+def _resolve_assets_dir() -> Path:
+    """Look first at the install location (~/.grobot/assets), then fall back
+    to the repo's assets/ for dev runs from inside the source tree."""
+    runtime = Path.home() / ".grobot" / "assets"
+    if (runtime / "icon-active.png").is_file():
+        return runtime
+    return Path(__file__).resolve().parents[2] / "assets"
+
+
+ASSETS_DIR = _resolve_assets_dir()
 ICON_ACTIVE = str(ASSETS_DIR / "icon-active.png")
 ICON_EMPTY = str(ASSETS_DIR / "icon-empty-template.png")
 MAX_VISIBLE_MESSAGES = 12
@@ -57,35 +78,22 @@ class ClaudeConductApp(rumps.App):
         self._client = httpx.Client(base_url=SERVER_URL, timeout=2.0)
         self._messages: list[dict[str, Any]] = []
         self._unread = 0
-        self._build_static_menu()
-        self._rebuild_menu()
+        self._title_to_id: dict[str, str] = {}
+        self._rebuild_menu()  # initial render
+        # Schedule periodic refresh on the main run loop. Calling
+        # rumps.Timer.start() registers an NSTimer; callbacks fire on the
+        # main thread, so menu mutations inside them are safe.
+        self._poll_timer = rumps.Timer(self._tick_poll, POLL_INTERVAL_SEC)
+        self._poll_timer.start()
 
-        # Polling thread keeps the menu bar in sync without blocking rumps.
-        self._stop = threading.Event()
-        threading.Thread(target=self._poll_loop, daemon=True).start()
-
-    def _build_static_menu(self) -> None:
-        self.menu.add(rumps.MenuItem("Play all", callback=self._on_play_all))
-        self.menu.add(rumps.MenuItem("Stop playback", callback=self._on_stop))
-        self.menu.add(rumps.separator)
-        self.menu.add(rumps.MenuItem("(no messages)"))
-        self.menu.add(rumps.separator)
-        self.menu.add(rumps.MenuItem("Mark all played", callback=self._on_mark_all))
-        self.menu.add(rumps.MenuItem("Open queue db…", callback=self._on_open_db))
-        self.menu.add(rumps.MenuItem("Quit claudeconduct", callback=self._on_quit))
-
-    def _poll_loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                self._refresh()
-            except httpx.HTTPError as err:
-                logger.debug("poll failed: %s", err)
-            self._stop.wait(POLL_INTERVAL_SEC)
-
-    def _refresh(self) -> None:
-        r = self._client.get("/messages", params={"limit": MAX_VISIBLE_MESSAGES})
-        r.raise_for_status()
-        messages = r.json()
+    def _tick_poll(self, _sender) -> None:
+        try:
+            r = self._client.get("/messages", params={"limit": MAX_VISIBLE_MESSAGES})
+            r.raise_for_status()
+            messages = r.json()
+        except httpx.HTTPError as err:
+            logger.debug("poll failed: %s", err)
+            return
         unread = sum(1 for m in messages if m.get("played_at") is None)
         if messages != self._messages or unread != self._unread:
             self._messages = messages
@@ -104,30 +112,9 @@ class ClaudeConductApp(rumps.App):
             self.title = ""
 
     def _rebuild_menu(self) -> None:
-        # rumps gives us no "clear all items" — we rebuild the items list each
-        # time the queue changes. The first two and last three items are
-        # static; everything in between is the message list.
-        to_remove: list[str] = []
-        seen_static = 0
-        for title in list(self.menu.keys()):
-            if title in {
-                "Play all",
-                "Stop playback",
-                "Mark all played",
-                "Open queue db…",
-                "Quit claudeconduct",
-            } or title.startswith("---"):
-                seen_static += 1
-                continue
-            to_remove.append(title)
-        for t in to_remove:
-            del self.menu[t]
-
-        # Insert messages after the first separator. rumps doesn't have an
-        # `insert` API, so we re-add the trailing static items after appending
-        # the message rows.
-        # Easier path: blow the menu away entirely and rebuild deterministically.
+        """Main-thread only. Rebuilds the entire menu deterministically."""
         self.menu.clear()
+        self._title_to_id.clear()
         self.menu.add(rumps.MenuItem("Play all", callback=self._on_play_all))
         self.menu.add(rumps.MenuItem("Stop playback", callback=self._on_stop))
         self.menu.add(rumps.separator)
@@ -135,29 +122,32 @@ class ClaudeConductApp(rumps.App):
             self.menu.add(rumps.MenuItem("(no messages)"))
         else:
             for msg in self._messages:
-                item = rumps.MenuItem(_format_label(msg), callback=self._on_message_click)
-                # rumps key is the label itself — we stash the id on the item.
-                item.message_id = msg["id"]  # type: ignore[attr-defined]
-                self.menu.add(item)
+                title = _format_label(msg)
+                self._title_to_id[title] = msg["id"]
+                self.menu.add(rumps.MenuItem(title, callback=self._on_message_click))
         self.menu.add(rumps.separator)
         self.menu.add(rumps.MenuItem("Mark all played", callback=self._on_mark_all))
         self.menu.add(rumps.MenuItem("Open queue db…", callback=self._on_open_db))
         self.menu.add(rumps.MenuItem("Quit claudeconduct", callback=self._on_quit))
 
-    # --- Callbacks --------------------------------------------------------
+    # --- Callbacks (all fire on main thread; long ops dispatch to bg) ----
 
     def _on_message_click(self, sender: rumps.MenuItem) -> None:
-        msg_id = getattr(sender, "message_id", None)
+        # Look up the message id by title (rumps menu key) — attribute access
+        # on MenuItem can lose custom attrs when the item is re-added via
+        # rebuild, so we resolve from the current message list instead.
+        msg_id = self._title_to_id.get(sender.title)
+        logger.info("click: title=%r resolved msg_id=%s", sender.title, msg_id)
         if not msg_id:
             return
-        threading.Thread(target=self._play_message, args=(msg_id,), daemon=True).start()
+        threading.Thread(target=self._play_message_bg, args=(msg_id,), daemon=True).start()
 
-    def _play_message(self, msg_id: str) -> None:
+    def _play_message_bg(self, msg_id: str) -> None:
         try:
             self._client.post(f"/messages/{msg_id}/play", timeout=120.0)
-            self._refresh()
         except httpx.HTTPError as err:
             logger.warning("play %s failed: %s", msg_id, err)
+        # Don't touch self.menu from this thread — the timer will refresh.
 
     def _on_play_all(self, _sender) -> None:
         threading.Thread(target=self._play_all_bg, daemon=True).start()
@@ -165,7 +155,6 @@ class ClaudeConductApp(rumps.App):
     def _play_all_bg(self) -> None:
         try:
             self._client.post("/play-all", timeout=600.0)
-            self._refresh()
         except httpx.HTTPError as err:
             logger.warning("play-all failed: %s", err)
 
@@ -178,20 +167,44 @@ class ClaudeConductApp(rumps.App):
     def _on_mark_all(self, _sender) -> None:
         try:
             self._client.post("/mark-all-played", timeout=5.0)
-            self._refresh()
         except httpx.HTTPError as err:
             logger.warning("mark-all failed: %s", err)
+        # Timer refresh will pick up the change.
 
     def _on_open_db(self, _sender) -> None:
         os.system(f"open '{Path.home() / '.grobot' / 'queue.db'}'")
 
     def _on_quit(self, _sender) -> None:
-        self._stop.set()
+        self._poll_timer.stop()
         rumps.quit_application()
+
+
+def _start_embedded_server() -> None:
+    """Boot uvicorn on a background thread inside this process.
+
+    Running the server inside the menu bar .app means ffplay subprocesses
+    inherit the .app's audio session — launchd-spawned agents on macOS 26+
+    can decode audio but produce no sound. The trade-off: a server crash
+    takes the menu bar with it. Acceptable for a local dev tool.
+    """
+    host = os.environ.get("CLAUDECONDUCT_HOST", "127.0.0.1")
+    port = int(os.environ.get("CLAUDECONDUCT_PORT", "8891"))
+    app = create_app()
+    config = uvicorn.Config(app, host=host, port=port, log_level="info", access_log=False)
+    server = uvicorn.Server(config)
+
+    def run() -> None:
+        asyncio.run(server.serve())
+
+    threading.Thread(target=run, daemon=True, name="claudeconduct-server").start()
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    _start_embedded_server()
+    # Give the server a moment to bind the port before the menu bar starts
+    # polling. 1s is generous — uvicorn binds in ~50ms locally.
+    time.sleep(1.0)
     ClaudeConductApp().run()
 
 

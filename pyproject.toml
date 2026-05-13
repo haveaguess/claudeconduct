@@ -20,8 +20,11 @@ dev = [
 ]
 
 [project.scripts]
-claudeconduct-server = "claudeconduct.server:main"
+# Only one entrypoint — the menu bar runs the FastAPI server in-process so
+# ffplay inherits its audio session. See launchd/com.claudeconduct.menubar.plist
+# for the rationale.
 claudeconduct-menubar = "claudeconduct.menubar:main"
+claudeconduct-server = "claudeconduct.server:main"  # kept for manual debugging
 
 [build-system]
 requires = ["setuptools>=68"]

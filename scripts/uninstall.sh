@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # Reverses install.sh. Idempotent.
-# Leaves the repo, the venv, ~/.grobot/queue.db and the SQLite history intact.
+# Leaves the queue.db and ~/.grobot/ history intact.
 
 set -euo pipefail
 
 HOOK_DST="$HOME/.claude/hooks/stop-queue.sh"
 SETTINGS="$HOME/.claude/settings.json"
 LAUNCHD_DIR="$HOME/Library/LaunchAgents"
-SERVER_PLIST_DST="$LAUNCHD_DIR/com.claudeconduct.server.plist"
 MENUBAR_PLIST_DST="$LAUNCHD_DIR/com.claudeconduct.menubar.plist"
+LEGACY_SERVER_PLIST="$LAUNCHD_DIR/com.claudeconduct.server.plist"
 
 # --- Unload launchd ----------------------------------------------------------
-for plist in "$SERVER_PLIST_DST" "$MENUBAR_PLIST_DST"; do
+for plist in "$MENUBAR_PLIST_DST" "$LEGACY_SERVER_PLIST"; do
   if [[ -f "$plist" ]]; then
-    launchctl unload "$plist" 2>/dev/null || true
+    label=$(basename "$plist" .plist)
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     rm "$plist"
     echo "→ removed $plist"
   fi
