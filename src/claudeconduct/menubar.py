@@ -155,6 +155,7 @@ class ClaudeConductApp(rumps.App):
                 self.menu.add(rumps.MenuItem(title, callback=self._on_message_click))
         self.menu.add(rumps.separator)
         self.menu.add(rumps.MenuItem("Mark all played", callback=self._on_mark_all))
+        self.menu.add(rumps.MenuItem("Clear all messages…", callback=self._on_clear_all))
         self.menu.add(rumps.MenuItem("Open queue db…", callback=self._on_open_db))
         self.menu.add(rumps.MenuItem("Quit claudeconduct", callback=self._on_quit))
 
@@ -198,6 +199,22 @@ class ClaudeConductApp(rumps.App):
         except httpx.HTTPError as err:
             logger.warning("mark-all failed: %s", err)
         # Timer refresh will pick up the change.
+
+    def _on_clear_all(self, _sender) -> None:
+        # rumps.alert is modal but main-thread-safe — runs on the run loop.
+        response = rumps.alert(
+            title="Clear all messages?",
+            message="This deletes every message in the queue. "
+                    "History is gone — Play All afterwards only speaks new turns.",
+            ok="Clear all",
+            cancel="Cancel",
+        )
+        if not response:
+            return  # user cancelled
+        try:
+            self._client.delete("/messages", timeout=5.0)
+        except httpx.HTTPError as err:
+            logger.warning("clear-all failed: %s", err)
 
     def _on_open_db(self, _sender) -> None:
         os.system(f"open '{Path.home() / '.grobot' / 'queue.db'}'")

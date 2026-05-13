@@ -195,6 +195,13 @@ def mark_all_played(db_path: Path) -> int:
         return cur.rowcount
 
 
+def delete_all_messages(db_path: Path) -> int:
+    """Truncate the queue. History is gone — used by the menu bar 'Clear all'."""
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM messages")
+        return cur.rowcount
+
+
 def unread_count(db_path: Path) -> int:
     with _connect(db_path) as conn:
         row = conn.execute(

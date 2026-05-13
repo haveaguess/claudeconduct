@@ -195,6 +195,14 @@ def create_app(
         db.mark_all_played(db_path)
         return OkResponse()
 
+    @app.delete("/messages", response_model=OkResponse)
+    async def clear_all() -> OkResponse:
+        """Hard-delete every message. The 'Clear all' menu bar action calls
+        this so Play All afterwards only ever speaks fresh turns."""
+        await active_player.stop()
+        db.delete_all_messages(db_path)
+        return OkResponse()
+
     @app.post("/play-all", response_model=OkResponse)
     async def play_all() -> OkResponse:
         for msg in db.list_unplayed(db_path):
