@@ -1,0 +1,137 @@
+from pathlib import Path
+
+import httpx
+import pytest
+from asgi_lifespan import LifespanManager  # type: ignore[import-untyped]
+
+from claudeconduct.server import create_app
+
+
+class StubPlayer:
+    def __init__(self) -> None:
+        self.spoken: list[str] = []
+        self.stopped = False
+
+    async def speak(self, text: str) -> None:
+        self.spoken.append(text)
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+def fake_summariser(text: str, tag: str | None) -> str:
+    return f"{tag}: {text[:30]}" if tag else f"sum: {text[:30]}"
+
+
+@pytest.fixture
+async def client(tmp_path: Path):
+    player = StubPlayer()
+    app = create_app(
+        db_path=tmp_path / "queue.db",
+        player=player,  # type: ignore[arg-type]
+        summariser=fake_summariser,
+    )
+    async with LifespanManager(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            c.player = player  # type: ignore[attr-defined]
+            yield c
+
+
+async def _ingest(client: httpx.AsyncClient, **overrides) -> dict:
+    body = {
+        "session_id": "sess-1",
+        "transcript": "Finished CI runs, three jobs green.",
+        "skill": "release",
+        "branch": "feat-pivot",
+        "cwd_label": "GrowthNation",
+    }
+    body.update(overrides)
+    r = await client.post("/messages", json=body)
+    r.raise_for_status()
+    return r.json()
+
+
+async def test_healthz(client: httpx.AsyncClient) -> None:
+    r = await client.get("/healthz")
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+
+
+async def test_ingest_summarises_with_tag(client: httpx.AsyncClient) -> None:
+    body = await _ingest(client)
+    assert body["spoken_text"].startswith("release / feat-pivot:")
+
+
+async def test_ingest_accepts_prebuilt_spoken_text(client: httpx.AsyncClient) -> None:
+    body = await _ingest(client, spoken_text="explicit one-liner")
+    assert body["spoken_text"] == "explicit one-liner"
+
+
+async def test_list_returns_inserted(client: httpx.AsyncClient) -> None:
+    inserted = await _ingest(client)
+    r = await client.get("/messages")
+    rows = r.json()
+    assert len(rows) == 1
+    assert rows[0]["id"] == inserted["id"]
+
+
+async def test_unread_count(client: httpx.AsyncClient) -> None:
+    await _ingest(client)
+    await _ingest(client, transcript="another")
+    r = await client.get("/unread")
+    assert r.json()["unread"] == 2
+
+
+async def test_play_invokes_player_and_marks_played(client: httpx.AsyncClient) -> None:
+    inserted = await _ingest(client)
+    r = await client.post(f"/messages/{inserted['id']}/play")
+    assert r.status_code == 200
+
+    player: StubPlayer = client.player  # type: ignore[attr-defined]
+    assert player.spoken == [inserted["spoken_text"]]
+
+    unread = (await client.get("/unread")).json()["unread"]
+    assert unread == 0
+
+
+async def test_play_404_for_unknown_message(client: httpx.AsyncClient) -> None:
+    r = await client.post("/messages/does-not-exist/play")
+    assert r.status_code == 404
+
+
+async def test_play_all_walks_through_unplayed(client: httpx.AsyncClient) -> None:
+    await _ingest(client, transcript="first")
+    await _ingest(client, transcript="second")
+    await _ingest(client, transcript="third")
+
+    r = await client.post("/play-all")
+    assert r.status_code == 200
+
+    player: StubPlayer = client.player  # type: ignore[attr-defined]
+    assert len(player.spoken) == 3
+    # oldest-first walkthrough
+    assert "first" in player.spoken[0]
+    assert "third" in player.spoken[2]
+
+    assert (await client.get("/unread")).json()["unread"] == 0
+
+
+async def test_search_endpoint(client: httpx.AsyncClient) -> None:
+    # Override skill so the fake-summariser tag prefix doesn't contaminate the
+    # FTS match — we're testing search of the transcript here.
+    await _ingest(client, transcript="supabase pipeline failed", skill="release")
+    await _ingest(client, transcript="onboarding decision pending", skill="onboard")
+
+    r = await client.get("/messages", params={"q": "supabase"})
+    rows = r.json()
+    assert len(rows) == 1
+    assert "supabase" in rows[0]["transcript"]
+
+
+async def test_mark_all_played(client: httpx.AsyncClient) -> None:
+    await _ingest(client)
+    await _ingest(client)
+    r = await client.post("/mark-all-played")
+    assert r.status_code == 200
+    assert (await client.get("/unread")).json()["unread"] == 0
