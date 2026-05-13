@@ -23,6 +23,16 @@ def fake_summariser(text: str, tag: str | None) -> str:
     return f"{tag}: {text[:30]}" if tag else f"sum: {text[:30]}"
 
 
+def fake_tagger(text: str) -> str:
+    return "test feat"
+
+
+def fake_triager(text: str) -> dict:
+    # By default treat every test turn as NOTABLE so existing tests still
+    # see a row inserted. Tests that need SILENT override this fixture.
+    return {"category": "NOTABLE", "summary": f"NOTABLE: {text[:30]}"}
+
+
 @pytest.fixture
 async def client(tmp_path: Path):
     player = StubPlayer()
@@ -30,6 +40,8 @@ async def client(tmp_path: Path):
         db_path=tmp_path / "queue.db",
         player=player,  # type: ignore[arg-type]
         summariser=fake_summariser,
+        tagger=fake_tagger,
+        triager=fake_triager,
     )
     async with LifespanManager(app):
         transport = httpx.ASGITransport(app=app)
@@ -58,9 +70,10 @@ async def test_healthz(client: httpx.AsyncClient) -> None:
     assert r.json()["ok"] is True
 
 
-async def test_ingest_summarises_with_tag(client: httpx.AsyncClient) -> None:
+async def test_ingest_uses_triager_summary(client: httpx.AsyncClient) -> None:
     body = await _ingest(client)
-    assert body["spoken_text"].startswith("release / feat-pivot:")
+    assert body["spoken_text"].startswith("NOTABLE:")
+    assert body["category"] == "NOTABLE"
 
 
 async def test_ingest_accepts_prebuilt_spoken_text(client: httpx.AsyncClient) -> None:
@@ -127,6 +140,35 @@ async def test_search_endpoint(client: httpx.AsyncClient) -> None:
     rows = r.json()
     assert len(rows) == 1
     assert "supabase" in rows[0]["transcript"]
+
+
+async def test_silent_turn_is_dropped(tmp_path: Path) -> None:
+    """SILENT triage means the message never reaches the DB."""
+    def silent_triager(text: str) -> dict:
+        return {"category": "SILENT", "summary": ""}
+
+    player = StubPlayer()
+    app = create_app(
+        db_path=tmp_path / "queue.db",
+        player=player,  # type: ignore[arg-type]
+        summariser=fake_summariser,
+        tagger=fake_tagger,
+        triager=silent_triager,
+    )
+    async with LifespanManager(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            r = await c.post("/messages", json={
+                "session_id": "s1",
+                "transcript": "Routine status update.",
+                "cwd_label": "GrowthNation",
+            })
+            body = r.json()
+            assert body["id"] is None
+            assert body["category"] == "SILENT"
+            # Confirm nothing was inserted
+            rows = (await c.get("/messages")).json()
+            assert rows == []
 
 
 async def test_mark_all_played(client: httpx.AsyncClient) -> None:

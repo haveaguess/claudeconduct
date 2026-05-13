@@ -44,6 +44,7 @@ class MessageView(BaseModel):
     spoken_text: str
     transcript: str
     feature_tag: str | None = None
+    category: str | None = None
 
     @classmethod
     def from_message(cls, msg: db.Message) -> "MessageView":
@@ -58,13 +59,15 @@ class MessageView(BaseModel):
             spoken_text=msg.spoken_text,
             transcript=msg.transcript,
             feature_tag=msg.feature_tag,
+            category=msg.category,
         )
 
 
 class IngestResponse(BaseModel):
-    id: str
+    id: str | None  # null when the turn was triaged as SILENT and dropped
     spoken_text: str
     feature_tag: str | None = None
+    category: str
 
 
 class UnreadResponse(BaseModel):
@@ -80,12 +83,22 @@ def _build_tag(req: IngestRequest) -> str | None:
     return " / ".join(parts) if parts else None
 
 
+def _truncate_with_tag(text: str, tag: str | None) -> str:
+    """Fallback for when triage didn't produce a summary."""
+    import re
+    flat = re.sub(r"\s+", " ", text).strip()
+    words = flat.split()[:10]
+    base = " ".join(words)
+    return f"{tag}: {base}" if tag else base
+
+
 def create_app(
     *,
     db_path: Path | None = None,
     player: Player | None = None,
     summariser=classify.summarise,
     tagger=classify.feature_tag,
+    triager=classify.triage,
 ) -> FastAPI:
     """Build a fully-wired FastAPI app. Pass a stub player + summariser in tests."""
     db_path = db_path or DEFAULT_DB_PATH
@@ -107,17 +120,27 @@ def create_app(
 
     @app.post("/messages", response_model=IngestResponse)
     async def ingest(req: IngestRequest) -> IngestResponse:
-        # Run summariser + tagger in parallel — both are independent Haiku
-        # calls. Halves the time spent waiting on the API.
-        tag_task = asyncio.to_thread(tagger, req.transcript)
-        if req.spoken_text:
-            tag = await tag_task
-            spoken = req.spoken_text
-        else:
-            spoken, tag = await asyncio.gather(
-                asyncio.to_thread(summariser, req.transcript, _build_tag(req)),
-                tag_task,
+        # Triage decides whether this turn warrants a message at all.
+        # Run triage + tag in parallel (both Haiku); summariser is no longer
+        # used here — triage already produces a short, audio-shaped summary.
+        triage_result, tag = await asyncio.gather(
+            asyncio.to_thread(triager, req.transcript),
+            asyncio.to_thread(tagger, req.transcript),
+        )
+        category = triage_result["category"]
+        summary = triage_result["summary"]
+
+        if category == classify.CATEGORY_SILENT:
+            logger.info(
+                "dropped silent turn (feature=%s, session=%s)",
+                tag, req.session_id,
             )
+            return IngestResponse(
+                id=None, spoken_text="", feature_tag=tag, category=category,
+            )
+
+        # spoken_text override still wins (used by tests / direct posts)
+        spoken = req.spoken_text or summary or _truncate_with_tag(req.transcript, tag)
 
         msg = db.Message(
             session_id=req.session_id,
@@ -127,13 +150,17 @@ def create_app(
             spoken_text=spoken,
             transcript=req.transcript,
             feature_tag=tag,
+            category=category,
         )
         msg_id = db.insert_message(db_path, msg)
         logger.info(
-            "queued message %s (feature=%s, skill=%s, branch=%s)",
-            msg_id, tag, req.skill, req.branch,
+            "queued message %s (category=%s, feature=%s)",
+            msg_id, category, tag,
         )
-        return IngestResponse(id=msg_id, spoken_text=spoken, feature_tag=tag)
+        return IngestResponse(
+            id=msg_id, spoken_text=spoken, feature_tag=tag, category=category,
+        )
+
 
     @app.get("/messages", response_model=list[MessageView])
     async def list_endpoint(q: str | None = None, limit: int = 100) -> list[MessageView]:

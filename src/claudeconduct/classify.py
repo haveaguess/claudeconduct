@@ -121,6 +121,43 @@ def _strip_quotes(text: str) -> str:
     return text
 
 
+_TRIAGE_PROMPT = """You are filtering Claude Code turn-end events into an audio inbox for a busy CPTO.
+Most turns should NOT play — only events with concrete user impact get spoken.
+
+Keep these:
+- NEEDS_YOU: the user has to do something next ("come and test", "approve", "review", "make a call on X")
+- MILESTONE: a big-picture moment — major feature shipped, big refactor landed, strategic decision point, "this is significant", a milestone worth pausing on even if no action needed
+- NOTABLE: smaller customer-facing or strategic event ("deployed to prod", "feature is live", "outage resolved")
+- BLOCKED: something failed or is stuck and waiting on the user ("CI red", "deploy broken", "smoke test failed")
+
+Drop everything else as SILENT:
+- routine merges, CI green, deploys-in-progress, builds running
+- "I will now…", "still working on…", "polling for…", "monitoring…"
+- internal cleanups, worktree removed, branches deleted
+- summaries of work that produced no customer-visible change
+- "standing by", acknowledgements, "let me know"
+- bug fixes that aren't user-visible yet
+- "found the root cause" without a shipped fix
+
+MILESTONE bar is HIGH — reserve for genuine "this is a big deal" moments (first reference customer shipped, pivot decision made, major architecture in place, first revenue, big launch). If unsure between MILESTONE and NOTABLE, pick NOTABLE.
+
+Output ONLY a JSON object on a single line:
+{"category": "NEEDS_YOU|MILESTONE|NOTABLE|BLOCKED|SILENT", "summary": "<imperative one-liner, max 10 words>"}
+
+Summary rules when not SILENT:
+- Imperative ("Come and test X", "Approve Y", "Decide on Z") or event ("X is live", "Y deployed", "Z failed")
+- NO numbers (PR numbers, deploy IDs, commit hashes, ticket IDs)
+- Use feature names, not infrastructure names
+- No filler ("I have", "just", "now", "great news")
+- For SILENT, summary can be empty string
+
+<reply>
+{text}
+</reply>
+
+JSON:"""
+
+
 _TAG_PROMPT = (
     "Read this assistant reply and return a 2-3 word feature label that "
     "describes WHAT the work is about (not what happened in this turn). "
@@ -131,6 +168,89 @@ _TAG_PROMPT = (
     "<reply>\n{text}\n</reply>\n\n"
     "Label:"
 )
+
+
+CATEGORY_SILENT = "SILENT"
+CATEGORY_NEEDS_YOU = "NEEDS_YOU"
+CATEGORY_MILESTONE = "MILESTONE"
+CATEGORY_NOTABLE = "NOTABLE"
+CATEGORY_BLOCKED = "BLOCKED"
+_VALID_CATEGORIES = {
+    CATEGORY_SILENT,
+    CATEGORY_NEEDS_YOU,
+    CATEGORY_MILESTONE,
+    CATEGORY_NOTABLE,
+    CATEGORY_BLOCKED,
+}
+
+
+def triage(
+    reply_text: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 8.0,
+) -> dict:
+    """Classify a turn-end into the action inbox.
+
+    Returns {"category": "<CATEGORY>", "summary": "<one-liner>"}. SILENT
+    means the message should not be added to the queue at all.
+    """
+    api_key = api_key or get_api_key()
+    if not api_key or not reply_text.strip():
+        # Fail-open: if Haiku is unavailable, keep the message as NOTABLE
+        # so we don't silently lose context. Better noisy than missing an ask.
+        return {"category": CATEGORY_NOTABLE, "summary": _truncate_fallback(reply_text, None)}
+
+    body = {
+        "model": _MODEL,
+        "max_tokens": 120,
+        "messages": [{
+            "role": "user",
+            "content": _TRIAGE_PROMPT.replace("{text}", reply_text),
+        }],
+    }
+    try:
+        resp = httpx.post(
+            _API_URL,
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+            json=body,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        raw = data["content"][0]["text"].strip()
+        return _parse_triage_response(raw, reply_text)
+    except (httpx.HTTPError, KeyError, IndexError, ValueError) as err:
+        logger.warning("haiku triage failed: %s", err)
+        return {"category": CATEGORY_NOTABLE, "summary": _truncate_fallback(reply_text, None)}
+
+
+def _parse_triage_response(raw: str, reply_text: str) -> dict:
+    """Pull the first JSON object out of Haiku's response. Be liberal about
+    surrounding prose or markdown fences — Haiku occasionally adds them."""
+    import json
+    import re
+
+    # Look for {"category": ..., "summary": ...} anywhere in the text.
+    match = re.search(r"\{[^{}]*\"category\"[^{}]*\}", raw, re.DOTALL)
+    if not match:
+        logger.warning("triage: no JSON in response: %s", raw[:200])
+        return {"category": CATEGORY_NOTABLE, "summary": _truncate_fallback(reply_text, None)}
+    try:
+        obj = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return {"category": CATEGORY_NOTABLE, "summary": _truncate_fallback(reply_text, None)}
+
+    category = (obj.get("category") or "").strip().upper()
+    if category not in _VALID_CATEGORIES:
+        category = CATEGORY_NOTABLE
+    summary = (obj.get("summary") or "").strip()
+    summary = _strip_quotes(summary)
+    return {"category": category, "summary": summary}
 
 
 def feature_tag(
