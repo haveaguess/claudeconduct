@@ -51,23 +51,26 @@ def _build_prompt(reply_text: str, tag: str | None) -> str:
     tag = (tag or "").strip()
     tag_instruction = (
         f"You MUST begin the spoken sentence with the literal tag '{tag}:' "
-        "(including the colon and a trailing space) so the listener knows which "
-        "project/branch this is from before the message itself. "
+        "(including the colon and a trailing space). "
         if tag
         else ""
     )
-    short_suffix = " (still prefixed with the tag)" if tag else ""
     return (
-        "Summarise this assistant reply into ONE spoken sentence (max 25 words) "
-        "for the user to hear via TTS. "
+        "Summarise this assistant reply for the user to HEAR via TTS while "
+        "they're working on something else.\n\n"
         + tag_instruction
-        + "Capture what was DONE and what's NEXT or "
-        "needs the user, including specific names or numbers when they matter. "
-        "No filler ('I will', 'great news'), no greetings, no quotes around the "
-        "sentence, no markdown. Plain spoken English. If the reply is just an "
-        "acknowledgement, summarise it as such in <10 words"
-        + short_suffix
-        + ".\n\n"
+        + "Rules:\n"
+        "- ONE short sentence, max 12 words.\n"
+        "- Say what's DONE or what NEEDS the user. Skip everything else.\n"
+        "- NEVER include: PR numbers, deployment IDs, commit hashes, dates, "
+        "URLs, file paths, or other numeric identifiers — they're noise when "
+        "spoken aloud.\n"
+        "- Use feature names ('LinkedIn OAuth', 'release pipeline'), not "
+        "ticket numbers.\n"
+        "- No filler ('I will', 'great news', 'I have'), no greetings, no "
+        "markdown, no quotes around the sentence.\n"
+        "- Plain spoken English. If the reply is just an acknowledgement, "
+        "say so in <8 words.\n\n"
         f"<reply>\n{reply_text}\n</reply>\n\n"
         "Spoken sentence:"
     )
