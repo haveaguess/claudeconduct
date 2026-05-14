@@ -1,7 +1,12 @@
 import httpx
 import pytest
 
-from claudeconduct.classify import _build_prompt, _truncate_fallback, summarise
+from claudeconduct.classify import (
+    _build_prompt,
+    _truncate_fallback,
+    summarise,
+    to_speech,
+)
 
 
 def test_truncate_fallback_no_tag() -> None:
@@ -43,6 +48,32 @@ def test_summarise_handles_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx, "post", boom)
     out = summarise("the reply text", tag=None)
     assert out == "the reply text"
+
+
+def test_to_speech_expands_numeric_range_with_hyphen() -> None:
+    # The bug: "5-8 GB" was spoken as "five minus eight G B"
+    assert to_speech("we need 5-8 GB free") == "we need 5 to 8 gigabytes free"
+
+
+def test_to_speech_expands_units() -> None:
+    assert "500 milliseconds" in to_speech("response in 500ms")
+    assert "30 seconds" in to_speech("30s timeout")
+    assert "20 percent" in to_speech("CPU at 20% headroom")
+
+
+def test_to_speech_handles_tilde_approx() -> None:
+    assert to_speech("~600MB free") == "around 600 megabytes free"
+
+
+def test_to_speech_replaces_slashes_in_paths() -> None:
+    out = to_speech("hit /api/v1/messages endpoint")
+    assert "slash" in out
+    assert "/api" not in out
+
+
+def test_to_speech_passthrough_for_plain_english() -> None:
+    plain = "LinkedIn login is live for customers"
+    assert to_speech(plain) == plain
 
 
 def test_summarise_strips_quotes(monkeypatch: pytest.MonkeyPatch) -> None:

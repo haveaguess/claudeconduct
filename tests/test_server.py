@@ -11,12 +11,24 @@ class StubPlayer:
     def __init__(self) -> None:
         self.spoken: list[str] = []
         self.stopped = False
+        self.prefetched: list[str] = []
+        self._cancelled = False
 
     async def speak(self, text: str) -> None:
         self.spoken.append(text)
 
     async def stop(self) -> None:
         self.stopped = True
+        self._cancelled = True
+
+    def prefetch(self, text: str) -> None:
+        self.prefetched.append(text)
+
+    def reset(self) -> None:
+        self._cancelled = False
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
 
 
 def fake_summariser(text: str, tag: str | None) -> str:

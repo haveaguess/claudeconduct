@@ -108,10 +108,50 @@ def summarise(
         resp.raise_for_status()
         data = resp.json()
         text = data["content"][0]["text"].strip()
-        return _strip_quotes(text) or _truncate_fallback(reply_text, tag)
+        cleaned = _strip_quotes(text) or _truncate_fallback(reply_text, tag)
+        return to_speech(cleaned)
     except (httpx.HTTPError, KeyError, IndexError, ValueError) as err:
         logger.warning("haiku summarise failed: %s", err)
-        return _truncate_fallback(reply_text, tag)
+        return to_speech(_truncate_fallback(reply_text, tag))
+
+
+# Compiled once at import time — these regexes run on every queued message.
+_RE_HYPHEN_NUM_RANGE = re.compile(r"(\d+)\s*[-–—]\s*(\d+)")
+_RE_TILDE_NUM = re.compile(r"~\s*(\d)")
+_RE_NUM_UNIT = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(GB|MB|KB|TB|gb|mb|kb|tb|ms|sec|hr|min|%|s|h|m)(?![a-zA-Z])"
+)
+_UNIT_WORDS = {
+    "gb": "gigabytes", "mb": "megabytes", "kb": "kilobytes", "tb": "terabytes",
+    "ms": "milliseconds", "sec": "seconds", "s": "seconds",
+    "hr": "hours", "h": "hours", "min": "minutes", "m": "minutes",
+    "%": "percent",
+}
+
+
+def to_speech(text: str) -> str:
+    """Normalise a string for TTS playback.
+
+    Kokoro reads hyphens as "minus", reads abbreviations letter-by-letter, and
+    reads `/` as "slash". This pass catches the common offenders so spoken
+    output sounds like English, not log output.
+    """
+    if not text:
+        return text
+
+    out = text
+    # "5-8 GB" → "5 to 8 GB" (unit conversion happens in the next pass)
+    out = _RE_HYPHEN_NUM_RANGE.sub(r"\1 to \2", out)
+    # "~600MB" → "around 600MB"
+    out = _RE_TILDE_NUM.sub(r"around \1", out)
+    # "5GB" / "5 GB" → "5 gigabytes"; "30s" → "30 seconds"; "50%" → "50 percent"
+    def _unit_sub(m: re.Match) -> str:
+        num, unit = m.group(1), m.group(2).lower()
+        return f"{num} {_UNIT_WORDS.get(unit, unit)}"
+    out = _RE_NUM_UNIT.sub(_unit_sub, out)
+    # File path segments — replace runs of "/foo/bar" with words.
+    out = re.sub(r"/(?=[a-zA-Z])", " slash ", out)
+    return out
 
 
 def _strip_quotes(text: str) -> str:
@@ -122,6 +162,17 @@ def _strip_quotes(text: str) -> str:
 
 
 _TRIAGE_PROMPT = """You are filtering Claude Code turn-end events into an audio inbox for a busy CPTO.
+
+The summary you produce will be SPOKEN ALOUD by a TTS engine that reads
+hyphens as the word "minus", slashes as "slash", and abbreviations
+letter-by-letter. So:
+  - Write "five to eight gigabytes", not "5-8 GB"
+  - Write "around 600 megabytes", not "~600MB"
+  - Write "PR twelve forty-five" only if you can't drop the number entirely (you usually can — drop it)
+  - Write "the API endpoint", not "/api/v1/messages"
+  - Spell out small numbers under 20 ("three deploys", not "3 deploys")
+  - Avoid unit symbols and number ranges altogether where possible
+
 Most turns should NOT play — only events with concrete user impact get spoken.
 
 Keep these:
@@ -250,6 +301,7 @@ def _parse_triage_response(raw: str, reply_text: str) -> dict:
         category = CATEGORY_NOTABLE
     summary = (obj.get("summary") or "").strip()
     summary = _strip_quotes(summary)
+    summary = to_speech(summary)
     return {"category": category, "summary": summary}
 
 
