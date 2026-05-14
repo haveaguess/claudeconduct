@@ -107,6 +107,7 @@ class ClaudeConductApp(rumps.App):
         self._messages: list[dict[str, Any]] = []
         self._unread = 0
         self._title_to_id: dict[str, str] = {}
+        self._say_immediately = False  # synced by poll loop
         self._rebuild_menu()  # initial render
         # Schedule periodic refresh on the main run loop. Calling
         # rumps.Timer.start() registers an NSTimer; callbacks fire on the
@@ -119,13 +120,21 @@ class ClaudeConductApp(rumps.App):
             r = self._client.get("/messages", params={"limit": MAX_VISIBLE_MESSAGES})
             r.raise_for_status()
             messages = r.json()
+            s = self._client.get("/settings").json()
+            say_now = bool(s.get("say_immediately"))
         except httpx.HTTPError as err:
             logger.debug("poll failed: %s", err)
             return
         unread = sum(1 for m in messages if m.get("played_at") is None)
-        if messages != self._messages or unread != self._unread:
+        changed = (
+            messages != self._messages
+            or unread != self._unread
+            or say_now != self._say_immediately
+        )
+        if changed:
             self._messages = messages
             self._unread = unread
+            self._say_immediately = say_now
             self._apply_icon_and_title()
             self._rebuild_menu()
 
@@ -143,8 +152,16 @@ class ClaudeConductApp(rumps.App):
         """Main-thread only. Rebuilds the entire menu deterministically."""
         self.menu.clear()
         self._title_to_id.clear()
-        self.menu.add(rumps.MenuItem("Play all", callback=self._on_play_all))
-        self.menu.add(rumps.MenuItem("Stop playback", callback=self._on_stop))
+        # ▶ Play all is the first item with key "p" — once the menu is open,
+        # pressing P (no modifier) fires it. Two keystrokes from anywhere:
+        # click icon, press P.
+        play_all = rumps.MenuItem(
+            "▶ Play all unheard",
+            callback=self._on_play_all,
+            key="p",
+        )
+        self.menu.add(play_all)
+        self.menu.add(rumps.MenuItem("⏸ Stop playback", callback=self._on_stop, key="s"))
         self.menu.add(rumps.separator)
         if not self._messages:
             self.menu.add(rumps.MenuItem("(no messages)"))
@@ -153,6 +170,15 @@ class ClaudeConductApp(rumps.App):
                 title = _format_label(msg)
                 self._title_to_id[title] = msg["id"]
                 self.menu.add(rumps.MenuItem(title, callback=self._on_message_click))
+        self.menu.add(rumps.separator)
+        # ✓ tick prefix shows current state — rumps doesn't have a built-in
+        # checkmark for menu items, so we draw it ourselves.
+        toggle_label = (
+            "✓ Say immediately"
+            if self._say_immediately
+            else "  Say immediately"
+        )
+        self.menu.add(rumps.MenuItem(toggle_label, callback=self._on_toggle_say_immediately))
         self.menu.add(rumps.separator)
         self.menu.add(rumps.MenuItem("Mark all played", callback=self._on_mark_all))
         self.menu.add(rumps.MenuItem("Clear all messages…", callback=self._on_clear_all))
@@ -192,6 +218,20 @@ class ClaudeConductApp(rumps.App):
             self._client.post("/stop", timeout=2.0)
         except httpx.HTTPError as err:
             logger.warning("stop failed: %s", err)
+
+    def _on_toggle_say_immediately(self, _sender) -> None:
+        new_value = not self._say_immediately
+        try:
+            self._client.patch(
+                "/settings",
+                json={"say_immediately": new_value},
+                timeout=5.0,
+            )
+        except httpx.HTTPError as err:
+            logger.warning("toggle say_immediately failed: %s", err)
+            return
+        self._say_immediately = new_value
+        self._rebuild_menu()
 
     def _on_mark_all(self, _sender) -> None:
         try:

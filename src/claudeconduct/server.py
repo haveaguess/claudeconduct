@@ -15,7 +15,7 @@ from typing import Any, AsyncIterator
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import classify, db
+from . import classify, db, settings as settings_module
 from .player import Player
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,14 @@ class UnreadResponse(BaseModel):
     unread: int
 
 
+class SettingsView(BaseModel):
+    say_immediately: bool
+
+
+class SettingsPatch(BaseModel):
+    say_immediately: bool | None = None
+
+
 class OkResponse(BaseModel):
     ok: bool = True
 
@@ -90,6 +98,16 @@ def _truncate_with_tag(text: str, tag: str | None) -> str:
     words = flat.split()[:10]
     base = " ".join(words)
     return f"{tag}: {base}" if tag else base
+
+
+async def _speak_and_mark(player: Player, db_path: Path, msg_id: str, text: str) -> None:
+    """Fire-and-forget: speak a message and mark it played. Used by say-
+    immediately mode so the user hears each new turn as it lands."""
+    try:
+        await player.speak(text)
+        db.mark_played(db_path, msg_id)
+    except Exception:
+        logger.exception("say-immediately speak failed for %s", msg_id)
 
 
 def create_app(
@@ -157,6 +175,10 @@ def create_app(
             "queued message %s (category=%s, feature=%s)",
             msg_id, category, tag,
         )
+        # Say-immediately mode: speak each newly-queued message right away.
+        # We mark it played after speaking so it doesn't replay on Play All.
+        if settings_module.load().say_immediately:
+            asyncio.create_task(_speak_and_mark(active_player, db_path, msg_id, spoken))
         return IngestResponse(
             id=msg_id, spoken_text=spoken, feature_tag=tag, category=category,
         )
@@ -234,6 +256,20 @@ def create_app(
     async def stop() -> OkResponse:
         await active_player.stop()
         return OkResponse()
+
+    @app.get("/settings", response_model=SettingsView)
+    async def get_settings() -> SettingsView:
+        s = settings_module.load()
+        return SettingsView(say_immediately=s.say_immediately)
+
+    @app.patch("/settings", response_model=SettingsView)
+    async def update_settings(patch: SettingsPatch) -> SettingsView:
+        s = settings_module.load()
+        if patch.say_immediately is not None:
+            s.say_immediately = patch.say_immediately
+        settings_module.save(s)
+        logger.info("settings updated: say_immediately=%s", s.say_immediately)
+        return SettingsView(say_immediately=s.say_immediately)
 
     return app
 
