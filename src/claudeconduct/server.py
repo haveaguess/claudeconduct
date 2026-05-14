@@ -205,7 +205,27 @@ def create_app(
 
     @app.post("/play-all", response_model=OkResponse)
     async def play_all() -> OkResponse:
-        for msg in db.list_unplayed(db_path):
+        """Walk the unplayed queue. Pre-fetch the NEXT message's audio while
+        the current one plays so we don't wait on kokoro between every line.
+
+        Honours Stop: setting player._cancelled in /stop terminates ffplay AND
+        breaks the loop here, so a single Stop click halts the whole walk."""
+        active_player.reset()
+        queue = db.list_unplayed(db_path)
+        if not queue:
+            return OkResponse()
+
+        # Pipeline: while message N is playing, prefetch message N+1's audio
+        # from kokoro. speak() takes the lock, prefetch() doesn't — they run
+        # concurrently and the second iteration's speak() finds the audio
+        # already buffered in self._next_audio.
+        for i, msg in enumerate(queue):
+            if active_player.is_cancelled():
+                logger.info("play-all cancelled after %d/%d messages", i, len(queue))
+                break
+            # Kick off the NEXT prefetch BEFORE awaiting the current speak.
+            if i + 1 < len(queue):
+                active_player.prefetch(queue[i + 1].spoken_text)
             await active_player.speak(msg.spoken_text)
             db.mark_played(db_path, msg.id)
         return OkResponse()
