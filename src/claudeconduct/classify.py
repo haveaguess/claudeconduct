@@ -1,8 +1,9 @@
-"""Haiku one-sentence summariser for queued voice messages.
+"""Haiku triage + summariser for queued voice messages.
 
-Ports the prompt + model from ~/.claude/hooks/stop-tts.sh:259-297. Reads
-ANTHROPIC_API_KEY from env or falls back to the GrowthNation .env file (the
-same load order the bash hook uses).
+Looks up the Anthropic key in three places, first match wins:
+  1. ANTHROPIC_API_KEY env var
+  2. ~/.grobot/.env  (the durable per-user location)
+  3. <repo-root>/.env  (dev convenience when running from a source checkout)
 """
 
 from __future__ import annotations
@@ -18,32 +19,60 @@ logger = logging.getLogger(__name__)
 
 _API_URL = "https://api.anthropic.com/v1/messages"
 _MODEL = "claude-haiku-4-5-20251001"
-_KEY_FALLBACK_FILES = [
-    Path.home() / "Documents/GitHub/GrowthNation/.env",
-    Path.home() / "Documents/GitHub/GrowthNation/.env.preview-backup",
-]
+
+_ENV_LINE_RE = re.compile(
+    r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$"
+)
 
 
-def _load_key_from(path: Path) -> str | None:
-    if not path.is_file():
-        return None
+def _parse_env_file(path: Path) -> dict[str, str]:
+    """Tiny .env parser — KEY=value lines, # comments, optional surrounding
+    quotes, optional leading `export`. No interpolation, no multiline values.
+    Anything fancier needs python-dotenv, and we don't take that dependency."""
+    out: dict[str, str] = {}
     try:
-        for line in path.read_text().splitlines():
-            if line.startswith("ANTHROPIC_API_KEY="):
-                value = line.split("=", 1)[1].strip().strip("\"'")
-                if len(value) >= 100:
-                    return value
+        text = path.read_text()
     except OSError:
-        return None
+        return out
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _ENV_LINE_RE.match(line)
+        if not m:
+            continue
+        key, value = m.group(1), m.group(2)
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        out[key] = value
+    return out
+
+
+def _repo_root_env() -> Path | None:
+    """Walk up from this file looking for a pyproject.toml — present in a
+    source checkout, absent in the runtime ~/.grobot/venv install."""
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "pyproject.toml").is_file():
+            return parent / ".env"
     return None
 
 
 def get_api_key() -> str | None:
     if key := os.environ.get("ANTHROPIC_API_KEY"):
         return key
-    for candidate in _KEY_FALLBACK_FILES:
-        if key := _load_key_from(candidate):
+    candidates = [Path.home() / ".grobot" / ".env"]
+    if repo_env := _repo_root_env():
+        candidates.append(repo_env)
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        if key := _parse_env_file(candidate).get("ANTHROPIC_API_KEY"):
             return key
+    logger.warning(
+        "ANTHROPIC_API_KEY not found — checked env var, %s, and repo .env. "
+        "Triage will fail-closed to SILENT until the key is provided.",
+        Path.home() / ".grobot" / ".env",
+    )
     return None
 
 
@@ -180,6 +209,15 @@ or things that have been TESTED. Everything else is noise.
 Keep these:
 - NEEDS_YOU: a decision or action is genuinely on the user. They have to
   approve, review, choose, or test something Claude cannot do alone.
+  ALSO NEEDS_YOU: a long autonomous session has closed out with verified
+  completion ("Goal achieved", "Goal MET", "Cypress green in CI",
+  "tests passing locally and in CI", "✔ Goal achieved", "End-of-turn
+  summary: Goal MET"). The user has been away while Claude worked; they
+  need to be pulled back to take the next step (review, test, ship,
+  decide what's next). This is NEEDS_YOU even when the assistant didn't
+  ask an explicit question — the *implicit* ask is "come back, the
+  thing you were waiting on is done." If a reply both wraps up
+  completed work AND adds follow-ups for later, it's still NEEDS_YOU.
 - MILESTONE: a big-picture moment — major feature shipped AND verified,
   strategic pivot, first reference customer, first revenue, big launch.
 - NOTABLE: a smaller user-visible event that has actually completed and
@@ -195,8 +233,12 @@ Drop everything else as SILENT. The bar is HIGH. When in doubt, SILENT.
 - ANY in-flight work: "retesting", "bumped timeout", "trying again",
   "investigating", "monitoring CI", "polling for", "waiting to see",
   "should pass next time"
-- ANY routine pipeline chatter: CI green, CI red but retrying, deploy
-  starting, build running, tests running
+- Routine pipeline chatter MID-SESSION: CI green for one of many commits,
+  CI red but retrying, deploy starting, build running, tests running.
+  BUT: "CI green" that closes out a goal / ends the session is NEEDS_YOU
+  (see above). The distinguishing signal is wrap-up language: "Goal
+  achieved", "End-of-turn summary", "✔", "now goal status", explicit
+  list of what's done.
 - Routine merges, branch deletes, worktree cleanup, file moves
 - "I will now…", "still working on…", "found the root cause" (without a
   shipped+verified fix), "standing by", "let me know"

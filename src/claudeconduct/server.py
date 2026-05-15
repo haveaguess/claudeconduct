@@ -117,8 +117,14 @@ def create_app(
     summariser=classify.summarise,
     tagger=classify.feature_tag,
     triager=classify.triage,
+    settings_loader=settings_module.load,
 ) -> FastAPI:
-    """Build a fully-wired FastAPI app. Pass a stub player + summariser in tests."""
+    """Build a fully-wired FastAPI app. Pass a stub player + summariser in tests.
+
+    settings_loader is injectable so tests don't read the developer's real
+    ~/.grobot/config.json — otherwise the say_immediately flag on the dev
+    machine leaks into test runs and silently marks messages played.
+    """
     db_path = db_path or DEFAULT_DB_PATH
     db.init_db(db_path)
     active_player = player or Player()
@@ -185,7 +191,7 @@ def create_app(
         )
         # Say-immediately mode: speak each newly-queued message right away.
         # We mark it played after speaking so it doesn't replay on Play All.
-        if settings_module.load().say_immediately:
+        if settings_loader().say_immediately:
             asyncio.create_task(_speak_and_mark(active_player, db_path, msg_id, spoken))
         return IngestResponse(
             id=msg_id, spoken_text=spoken, feature_tag=tag, category=category,

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs kokoro-fastapi as a per-user launchd agent on port 8880. claudeconduct
+  streams TTS audio from this server. Installed and managed by
+  scripts/install_kokoro.sh. KeepAlive restarts it if it dies; RunAtLoad
+  brings it up at every login.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.claudeconduct.kokoro</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__START_SCRIPT__</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__HOME__/.grobot/kokoro</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/.grobot/logs/kokoro.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.grobot/logs/kokoro.err.log</string>
+</dict>
+</plist>

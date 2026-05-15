@@ -25,7 +25,7 @@ def _make(skill: str | None = "release", text: str = "CI green, ready to merge")
         session_id="sess-1",
         skill=skill,
         branch="feat-foo",
-        cwd_label="GrowthNation",
+        cwd_label="example-repo",
         spoken_text=text,
         transcript=f"full transcript: {text}",
     )
@@ -98,7 +98,7 @@ def test_search_finds_transcript_terms(db_path: Path) -> None:
             session_id="sess-1",
             skill="investigate",
             branch="main",
-            cwd_label="GrowthNation",
+            cwd_label="example-repo",
             spoken_text="found the root cause",
             transcript="The root cause was a missing migration in supabase",
         ),

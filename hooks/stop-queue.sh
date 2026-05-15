@@ -195,8 +195,8 @@ fi
 PAYLOAD=$(HOOK_INPUT="$HOOK_INPUT" ASSISTANT_TEXT="$ASSISTANT_TEXT" \
           GIT_BRANCH="$GIT_BRANCH" python3 <<'PY' 2>/dev/null || true
 import json, os
-GENERIC = {'Users', 'benritchie', 'Documents', 'GitHub', 'home', 'src',
-           'code', 'repos', 'workspaces'}
+GENERIC = {'Users', 'Documents', 'GitHub', 'home', 'src',
+           'code', 'repos', 'workspaces', os.environ.get('USER', '')}
 try:
     d = json.loads(os.environ.get('HOOK_INPUT', '') or '{}')
 except Exception:

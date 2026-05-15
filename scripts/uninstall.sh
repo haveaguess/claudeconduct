@@ -1,17 +1,34 @@
 #!/usr/bin/env bash
 # Reverses install.sh. Idempotent.
 # Leaves the queue.db and ~/.grobot/ history intact.
+#
+# Pass --with-kokoro to also tear down the kokoro launchd agent and remove
+# ~/.grobot/kokoro/. Off by default because a teammate may rely on kokoro
+# for things other than claudeconduct.
 
 set -euo pipefail
+
+WITH_KOKORO=false
+for arg in "$@"; do
+  case "$arg" in
+    --with-kokoro) WITH_KOKORO=true ;;
+    *) echo "unknown arg: $arg (only --with-kokoro is supported)"; exit 2 ;;
+  esac
+done
 
 HOOK_DST="$HOME/.claude/hooks/stop-queue.sh"
 SETTINGS="$HOME/.claude/settings.json"
 LAUNCHD_DIR="$HOME/Library/LaunchAgents"
 MENUBAR_PLIST_DST="$LAUNCHD_DIR/com.claudeconduct.menubar.plist"
+KOKORO_PLIST_DST="$LAUNCHD_DIR/com.claudeconduct.kokoro.plist"
 LEGACY_SERVER_PLIST="$LAUNCHD_DIR/com.claudeconduct.server.plist"
 
 # --- Unload launchd ----------------------------------------------------------
-for plist in "$MENUBAR_PLIST_DST" "$LEGACY_SERVER_PLIST"; do
+plists_to_remove=("$MENUBAR_PLIST_DST" "$LEGACY_SERVER_PLIST")
+if $WITH_KOKORO; then
+  plists_to_remove+=("$KOKORO_PLIST_DST")
+fi
+for plist in "${plists_to_remove[@]}"; do
   if [[ -f "$plist" ]]; then
     label=$(basename "$plist" .plist)
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
@@ -19,6 +36,11 @@ for plist in "$MENUBAR_PLIST_DST" "$LEGACY_SERVER_PLIST"; do
     echo "→ removed $plist"
   fi
 done
+
+if $WITH_KOKORO && [[ -d "$HOME/.grobot/kokoro" ]]; then
+  rm -rf "$HOME/.grobot/kokoro"
+  echo "→ removed ~/.grobot/kokoro/"
+fi
 
 # --- Symlink ----------------------------------------------------------------
 if [[ -L "$HOOK_DST" ]]; then

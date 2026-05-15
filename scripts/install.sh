@@ -44,6 +44,17 @@ echo "→ installing claudeconduct into runtime venv"
 "$HOME/.grobot/venv/bin/pip" install -q --force-reinstall --no-deps "$REPO"
 "$HOME/.grobot/venv/bin/pip" install -q "$REPO" >/dev/null
 
+# --- 1b. Kokoro TTS server (port 8880) -------------------------------------
+# Without this, the menu bar can queue messages but won't speak them. We
+# don't fail the whole install if kokoro setup hits a snag — a teammate
+# on a flaky network can re-run scripts/install_kokoro.sh later.
+if "$REPO/scripts/install_kokoro.sh"; then
+  :
+else
+  echo "⚠ kokoro install failed — menu bar will install but audio won't play"
+  echo "  until you re-run $REPO/scripts/install_kokoro.sh successfully."
+fi
+
 # --- 2. Copy menu bar icons (must be outside ~/Documents) ------------------
 cp "$REPO/assets/icon-active.png" "$HOME/.grobot/assets/"
 cp "$REPO/assets/icon-empty-template.png" "$HOME/.grobot/assets/"

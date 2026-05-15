@@ -45,6 +45,13 @@ def fake_triager(text: str) -> dict:
     return {"category": "NOTABLE", "summary": f"NOTABLE: {text[:30]}"}
 
 
+def fake_settings_loader():
+    # Tests must never read the developer's real ~/.grobot/config.json —
+    # say_immediately=True there silently marks every test message played.
+    from claudeconduct.settings import Settings
+    return Settings(say_immediately=False)
+
+
 @pytest.fixture
 async def client(tmp_path: Path):
     player = StubPlayer()
@@ -54,6 +61,7 @@ async def client(tmp_path: Path):
         summariser=fake_summariser,
         tagger=fake_tagger,
         triager=fake_triager,
+        settings_loader=fake_settings_loader,
     )
     async with LifespanManager(app):
         transport = httpx.ASGITransport(app=app)
@@ -68,7 +76,7 @@ async def _ingest(client: httpx.AsyncClient, **overrides) -> dict:
         "transcript": "Finished CI runs, three jobs green.",
         "skill": "release",
         "branch": "feat-pivot",
-        "cwd_label": "GrowthNation",
+        "cwd_label": "example-repo",
     }
     body.update(overrides)
     r = await client.post("/messages", json=body)
@@ -84,8 +92,11 @@ async def test_healthz(client: httpx.AsyncClient) -> None:
 
 async def test_ingest_uses_triager_summary(client: httpx.AsyncClient) -> None:
     body = await _ingest(client)
-    assert body["spoken_text"].startswith("NOTABLE:")
+    # spoken text is "{tag}: {triage-summary}" — the feature-tag prefix
+    # tells the listener which Claude Code session is talking.
+    assert body["spoken_text"] == "test feat: NOTABLE: Finished CI runs, three jobs g"
     assert body["category"] == "NOTABLE"
+    assert body["feature_tag"] == "test feat"
 
 
 async def test_ingest_accepts_prebuilt_spoken_text(client: httpx.AsyncClient) -> None:
@@ -173,7 +184,7 @@ async def test_silent_turn_is_dropped(tmp_path: Path) -> None:
             r = await c.post("/messages", json={
                 "session_id": "s1",
                 "transcript": "Routine status update.",
-                "cwd_label": "GrowthNation",
+                "cwd_label": "example-repo",
             })
             body = r.json()
             assert body["id"] is None

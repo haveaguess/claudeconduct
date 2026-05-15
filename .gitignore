@@ -6,3 +6,9 @@ __pycache__/
 .DS_Store
 build/
 dist/
+
+# Secrets — never commit. The .env.example template is checked in for
+# teammates; real .env files stay local.
+.env
+.env.*
+!.env.example

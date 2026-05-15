@@ -33,8 +33,9 @@ def test_build_prompt_omits_tag_block_when_missing() -> None:
 
 
 def test_summarise_returns_fallback_when_no_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr("claudeconduct.classify._KEY_FALLBACK_FILES", [])
+    # Override the whole lookup chain — env var, ~/.grobot/.env, repo .env.
+    # Patching get_api_key is cleaner than patching three separate sources.
+    monkeypatch.setattr("claudeconduct.classify.get_api_key", lambda: None)
     out = summarise("a short reply", tag="t")
     assert out == "t: a short reply"
 
