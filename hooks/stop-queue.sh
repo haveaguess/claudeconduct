@@ -222,12 +222,19 @@ if not cwd_label:
 
 session_id = d.get('session_id') or 'unknown'
 
+# $ITERM_SESSION_ID is set by iTerm in every shell it spawns, formatted as
+# "wXtYpZ:<UUID>". The UUID is iTerm's `unique id of session` — that's
+# what we need to jump back to this tab later.
+iterm_raw = os.environ.get('ITERM_SESSION_ID', '')
+iterm_session_id = iterm_raw.split(':', 1)[1] if ':' in iterm_raw else None
+
 body = {
     'session_id': session_id,
     'transcript': os.environ['ASSISTANT_TEXT'],
     'cwd_label': cwd_label or None,
     'branch': branch,
     'skill': None,
+    'iterm_session_id': iterm_session_id,
 }
 print(json.dumps(body))
 PY

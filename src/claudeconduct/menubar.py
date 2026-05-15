@@ -253,14 +253,31 @@ class ClaudeConductApp(rumps.App):
         logger.info("click: title=%r resolved msg_id=%s", sender.title, msg_id)
         if not msg_id:
             return
-        threading.Thread(target=self._play_message_bg, args=(msg_id,), daemon=True).start()
+        # Click jumps to the originating iTerm tab. If we don't have a tab
+        # recorded for that message (e.g. older queue entries) or the tab is
+        # gone, fall back to playing the audio so the click still does
+        # something useful.
+        threading.Thread(
+            target=self._focus_or_play_bg, args=(msg_id,), daemon=True
+        ).start()
 
-    def _play_message_bg(self, msg_id: str) -> None:
+    def _focus_or_play_bg(self, msg_id: str) -> None:
+        try:
+            r = self._client.post(f"/messages/{msg_id}/focus", timeout=10.0)
+            if r.status_code == 200:
+                return
+            # 409 (no iterm_session_id) or 502 (tab gone / AppleScript error)
+            # — degrade to playing the message audio.
+            logger.info(
+                "focus %s returned %d (%s) — falling back to play",
+                msg_id, r.status_code, r.text[:120],
+            )
+        except httpx.HTTPError as err:
+            logger.warning("focus %s failed: %s — falling back to play", msg_id, err)
         try:
             self._client.post(f"/messages/{msg_id}/play", timeout=120.0)
         except httpx.HTTPError as err:
             logger.warning("play %s failed: %s", msg_id, err)
-        # Don't touch self.menu from this thread — the timer will refresh.
 
     def _on_play_all(self, _sender) -> None:
         threading.Thread(target=self._play_all_bg, daemon=True).start()

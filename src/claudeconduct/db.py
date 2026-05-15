@@ -35,6 +35,10 @@ class Message:
     transcript: str
     feature_tag: str | None = None  # short Haiku-derived label, e.g. "spark survey"
     category: str | None = None     # NEEDS_YOU / MILESTONE / NOTABLE / BLOCKED
+    # iTerm's `unique id` for the session running this Claude Code instance —
+    # set from $ITERM_SESSION_ID at hook time, used by the menu bar to jump
+    # back to the originating tab when the user clicks the entry.
+    iterm_session_id: str | None = None
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     created_at: int = field(default_factory=_now_ms)
     played_at: int | None = None
@@ -110,6 +114,7 @@ def init_db(db_path: Path) -> None:
         for col_sql in [
             "ALTER TABLE messages ADD COLUMN feature_tag TEXT",
             "ALTER TABLE messages ADD COLUMN category TEXT",
+            "ALTER TABLE messages ADD COLUMN iterm_session_id TEXT",
         ]:
             try:
                 conn.execute(col_sql)
@@ -124,8 +129,9 @@ def insert_message(db_path: Path, msg: Message) -> str:
             """
             INSERT INTO messages
               (id, created_at, played_at, session_id, skill, branch, cwd_label,
-               spoken_text, transcript, audio_path, feature_tag, category)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               spoken_text, transcript, audio_path, feature_tag, category,
+               iterm_session_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 msg.id,
@@ -140,6 +146,7 @@ def insert_message(db_path: Path, msg: Message) -> str:
                 msg.audio_path,
                 msg.feature_tag,
                 msg.category,
+                msg.iterm_session_id,
             ),
         )
     return msg.id
@@ -160,6 +167,7 @@ def _row_to_message(row: sqlite3.Row) -> Message:
         audio_path=row["audio_path"],
         feature_tag=row["feature_tag"] if "feature_tag" in keys else None,
         category=row["category"] if "category" in keys else None,
+        iterm_session_id=row["iterm_session_id"] if "iterm_session_id" in keys else None,
     )
 
 

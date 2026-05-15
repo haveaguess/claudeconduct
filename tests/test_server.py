@@ -136,6 +136,28 @@ async def test_play_404_for_unknown_message(client: httpx.AsyncClient) -> None:
     assert r.status_code == 404
 
 
+async def test_focus_404_for_unknown_message(client: httpx.AsyncClient) -> None:
+    r = await client.post("/messages/does-not-exist/focus")
+    assert r.status_code == 404
+
+
+async def test_focus_409_when_no_iterm_session_id(client: httpx.AsyncClient) -> None:
+    """Ingest without iterm_session_id (the default) — /focus should refuse
+    with 409 rather than launch a doomed AppleScript call."""
+    body = await _ingest(client)
+    r = await client.post(f"/messages/{body['id']}/focus")
+    assert r.status_code == 409
+
+
+async def test_ingest_round_trips_iterm_session_id(client: httpx.AsyncClient) -> None:
+    """The iterm_session_id sent at ingest time should appear on the message
+    view, so the menu bar can render it / the /focus endpoint can use it."""
+    body = await _ingest(client, iterm_session_id="ABC-123")
+    msg = (await client.get("/messages")).json()[0]
+    assert msg["id"] == body["id"]
+    assert msg["iterm_session_id"] == "ABC-123"
+
+
 async def test_play_all_walks_through_unplayed(client: httpx.AsyncClient) -> None:
     await _ingest(client, transcript="first")
     await _ingest(client, transcript="second")

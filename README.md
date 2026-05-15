@@ -2,8 +2,9 @@
 
 A voice inbox for Claude Code. Instead of every turn-end shouting at you
 through TTS, important turns land as messages in a macOS menu bar. Click
-to hear one, Play All to walk the queue, or press `§` from any app to
-play everything that's queued.
+a message to **jump back to the iTerm tab that produced it**, Play All
+to walk the queue as audio, or press `§` from any app to play
+everything that's queued.
 
 A Haiku classifier triages each turn into NEEDS_YOU, MILESTONE, NOTABLE,
 BLOCKED, or SILENT — most turns are dropped. You only hear about
@@ -143,6 +144,15 @@ model-download or port-conflict errors. `ffplay` also has to be on
 **Hotkey § does nothing.** Accessibility permission isn't granted yet.
 System Settings → Privacy & Security → Accessibility → toggle
 `claudeconduct` on. The app silently no-ops without it.
+
+**Clicking a queued message doesn't jump to the iTerm tab.** First time
+the app calls iTerm, macOS asks for Automation permission. The prompt
+can hide behind other windows because claudeconduct is a menu bar app
+that doesn't auto-activate. If you don't see it after a click, check
+System Settings → Privacy & Security → Automation → claudeconduct →
+make sure iTerm is ticked. Click a message again afterwards. If the
+originating tab has been closed, the click falls back to playing the
+audio.
 
 **No messages ever appear.** The Stop hook in
 `~/.claude/settings.json` is what feeds the queue. Check the audit log

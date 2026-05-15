@@ -31,6 +31,10 @@ class IngestRequest(BaseModel):
     skill: str | None = None
     # Optional: caller can short-circuit Haiku by passing a pre-built sentence.
     spoken_text: str | None = None
+    # iTerm's unique session id for the tab running this Claude Code instance.
+    # Captured by hooks/stop-queue.sh from $ITERM_SESSION_ID. Used by the menu
+    # bar's "click to focus the source tab" action.
+    iterm_session_id: str | None = None
 
 
 class MessageView(BaseModel):
@@ -45,6 +49,7 @@ class MessageView(BaseModel):
     transcript: str
     feature_tag: str | None = None
     category: str | None = None
+    iterm_session_id: str | None = None
 
     @classmethod
     def from_message(cls, msg: db.Message) -> "MessageView":
@@ -60,6 +65,7 @@ class MessageView(BaseModel):
             transcript=msg.transcript,
             feature_tag=msg.feature_tag,
             category=msg.category,
+            iterm_session_id=msg.iterm_session_id,
         )
 
 
@@ -89,6 +95,57 @@ class OkResponse(BaseModel):
 def _build_tag(req: IngestRequest) -> str | None:
     parts = [p for p in (req.skill, req.branch or req.cwd_label) if p]
     return " / ".join(parts) if parts else None
+
+
+_FOCUS_APPLESCRIPT = r"""
+on run argv
+  set targetId to item 1 of argv
+  tell application "iTerm2"
+    repeat with w in windows
+      repeat with t in tabs of w
+        repeat with s in sessions of t
+          try
+            if (unique id of s) is targetId then
+              tell t to select
+              tell w to set index to 1
+              activate
+              return "ok"
+            end if
+          end try
+        end repeat
+      end repeat
+    end repeat
+    return "not_found"
+  end tell
+end run
+"""
+
+
+def _focus_iterm_session(target_id: str) -> None:
+    """Tell iTerm to activate the tab whose session has `unique id = target_id`.
+
+    `try` wraps the session access so a buried split-pane doesn't crash the
+    whole sweep (otherwise iTerm errors with -10000).
+
+    First call ever from this app surfaces a TCC Automation prompt asking
+    the user to allow claudeconduct → iTerm — long timeout so they have
+    time to find and click the dialog. Subsequent calls are silent.
+    """
+    import subprocess
+    proc = subprocess.run(
+        ["osascript", "-", target_id],
+        input=_FOCUS_APPLESCRIPT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"osascript failed: {proc.stderr.strip()}")
+    result = proc.stdout.strip()
+    if result == "not_found":
+        raise RuntimeError(f"iterm session {target_id} not found (tab closed?)")
+    if result != "ok":
+        raise RuntimeError(f"unexpected osascript result: {result!r}")
 
 
 def _truncate_with_tag(text: str, tag: str | None) -> str:
@@ -183,6 +240,7 @@ def create_app(
             transcript=req.transcript,
             feature_tag=tag,
             category=category,
+            iterm_session_id=req.iterm_session_id,
         )
         msg_id = db.insert_message(db_path, msg)
         logger.info(
@@ -209,6 +267,29 @@ def create_app(
     @app.get("/unread", response_model=UnreadResponse)
     async def unread() -> UnreadResponse:
         return UnreadResponse(unread=db.unread_count(db_path))
+
+    @app.post("/messages/{msg_id}/focus", response_model=OkResponse)
+    async def focus(msg_id: str) -> OkResponse:
+        """Jump iTerm to the tab that produced this message. Requires
+        $ITERM_SESSION_ID to have been captured at hook time. Returns 404
+        if the message doesn't exist, 409 if it has no iterm_session_id
+        recorded (older messages predate the field), 502 if the AppleScript
+        bridge fails."""
+        msg = db.get_message(db_path, msg_id)
+        if not msg:
+            raise HTTPException(status_code=404, detail="message not found")
+        if not msg.iterm_session_id:
+            raise HTTPException(
+                status_code=409,
+                detail="no iterm_session_id on message (queued before tab-tracking landed)",
+            )
+        try:
+            await asyncio.to_thread(_focus_iterm_session, msg.iterm_session_id)
+        except RuntimeError as err:
+            raise HTTPException(status_code=502, detail=str(err))
+        # Listening to a message implies you've seen it — clear unread.
+        db.mark_played(db_path, msg_id)
+        return OkResponse()
 
     @app.post("/messages/{msg_id}/play", response_model=OkResponse)
     async def play(msg_id: str) -> OkResponse:
