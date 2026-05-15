@@ -6,6 +6,8 @@ a message to **jump back to the iTerm tab that produced it**, Play All
 to walk the queue as audio, or press `§` from any app to play
 everything that's queued.
 
+<img width="684" height="548" alt="image" src="https://github.com/user-attachments/assets/2d6c3d09-66e0-4737-9c6d-e5efcd99a5d5" />
+
 A Haiku classifier triages each turn into NEEDS_YOU, MILESTONE, NOTABLE,
 BLOCKED, or SILENT — most turns are dropped. You only hear about
 decisions you have to make, work that landed and was verified, or things
