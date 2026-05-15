@@ -83,6 +83,12 @@ else
 fi
 
 # --- 4. Patch settings.json (idempotent) -----------------------------------
+# When invoked via the Claude Code plugin (/claudeconduct-setup), the Stop
+# hook is already registered by the plugin's hooks/hooks.json — patching
+# settings.json on top would fire stop-queue.sh twice per turn.
+if [[ -n "${CLAUDE_PLUGIN_ROOT:-}" ]]; then
+  echo "→ plugin-managed hook detected (CLAUDE_PLUGIN_ROOT set) — skipping settings.json patch"
+else
 python3 - "$SETTINGS" "$HOOK_DST" <<'PY'
 import json, os, sys
 from pathlib import Path
@@ -115,6 +121,7 @@ else:
     settings_path.write_text(json.dumps(settings, indent=2) + "\n")
     print(f"→ added stop-queue.sh Stop hook to {settings_path}")
 PY
+fi
 
 # --- 5. Render the menu bar plist and load it ------------------------------
 sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" \

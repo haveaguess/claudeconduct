@@ -1,0 +1,10 @@
+{
+  "name": "claudeconduct",
+  "version": "0.1.0",
+  "description": "Voice inbox for Claude Code — turn-ends are triaged by Haiku, queued in a SQLite-backed FastAPI service, and spoken on demand from a macOS menu bar via kokoro + ffplay. Click a queued message to jump back to the iTerm tab that produced it.",
+  "author": {
+    "name": "Ben Ritchie"
+  },
+  "homepage": "https://github.com/haveaguess/claudeconduct",
+  "license": "MIT"
+}

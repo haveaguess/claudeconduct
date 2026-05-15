@@ -1,0 +1,14 @@
+{
+  "name": "claudeconduct",
+  "owner": {
+    "name": "Ben Ritchie"
+  },
+  "plugins": [
+    {
+      "name": "claudeconduct",
+      "source": "./",
+      "description": "Voice inbox for Claude Code — turn-ends are triaged, queued, and spoken on demand from a macOS menu bar.",
+      "version": "0.1.0"
+    }
+  ]
+}
