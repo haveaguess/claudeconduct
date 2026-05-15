@@ -6,6 +6,10 @@
   NOT route audio for processes launched by launchd agents, so a standalone
   server would decode mp3 but produce no sound. Both responsibilities live in
   one process for this reason — accept the coupling, get working audio.
+
+  Launches the signed .app bundle directly (not the venv binary) so macOS
+  treats it as a stable app identity in Accessibility / Notifications / TCC
+  rather than as a fresh "Python" process each launch.
 -->
 <plist version="1.0">
 <dict>
@@ -14,7 +18,7 @@
 
   <key>ProgramArguments</key>
   <array>
-    <string>__HOME__/.grobot/venv/bin/claudeconduct-menubar</string>
+    <string>__HOME__/Applications/claudeconduct.app/Contents/MacOS/claudeconduct</string>
   </array>
 
   <key>EnvironmentVariables</key>

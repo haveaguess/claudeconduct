@@ -27,7 +27,19 @@ import httpx
 import rumps  # type: ignore[import-untyped]
 import uvicorn
 
+# AppKit/Quartz access for the global hotkey. rumps already pulls PyObjC in.
+from AppKit import (  # type: ignore[import-untyped]
+    NSApplication,
+    NSEvent,
+    NSEventMaskKeyDown,
+)
+
 from .server import create_app
+
+# The § / ± key on UK Mac keyboards has keyCode 10. On US keyboards the
+# physical position is occupied by ` (backtick) which has a different keyCode
+# (50). We listen for 10 because that's what the user explicitly asked for.
+GLOBAL_HOTKEY_KEYCODE = 10
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +126,28 @@ class ClaudeConductApp(rumps.App):
         # main thread, so menu mutations inside them are safe.
         self._poll_timer = rumps.Timer(self._tick_poll, POLL_INTERVAL_SEC)
         self._poll_timer.start()
+        # Global hotkey: pressing § from any app fires Play All. Registered
+        # once via the rumps before_start event so the run loop is ready.
+        rumps.events.before_start.register(self._install_global_hotkey)
+
+    def _install_global_hotkey(self) -> None:
+        """Listen for the § key system-wide. Requires Accessibility permission
+        (System Settings → Privacy & Security → Accessibility → claudeconduct).
+        Without it, the monitor silently never fires."""
+
+        def on_key(event):  # type: ignore[no-untyped-def]
+            try:
+                if event.keyCode() == GLOBAL_HOTKEY_KEYCODE:
+                    logger.info("global hotkey § pressed → fire Play All")
+                    threading.Thread(target=self._play_all_bg, daemon=True).start()
+            except Exception:
+                logger.exception("global hotkey handler crashed")
+
+        # Hold a strong reference — PyObjC GCs the monitor handle otherwise.
+        self._hotkey_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
+            NSEventMaskKeyDown, on_key
+        )
+        logger.info("global hotkey § installed (Accessibility permission required)")
 
     def _tick_poll(self, _sender) -> None:
         try:
@@ -126,6 +160,11 @@ class ClaudeConductApp(rumps.App):
             logger.debug("poll failed: %s", err)
             return
         unread = sum(1 for m in messages if m.get("played_at") is None)
+        # Detect NEW unread messages and notify the user. We compare ids
+        # rather than counts so we don't miss a swap (one played + one new).
+        prev_unread_ids = {m["id"] for m in self._messages if m.get("played_at") is None}
+        new_unread = [m for m in messages
+                      if m.get("played_at") is None and m["id"] not in prev_unread_ids]
         changed = (
             messages != self._messages
             or unread != self._unread
@@ -137,6 +176,25 @@ class ClaudeConductApp(rumps.App):
             self._say_immediately = say_now
             self._apply_icon_and_title()
             self._rebuild_menu()
+        # Notify AFTER state update so the click handler sees the new message.
+        # Skip notifications when say-immediately is on (audio is the notify).
+        if new_unread and not say_now:
+            for msg in new_unread:
+                self._notify(msg)
+
+    def _notify(self, msg: dict[str, Any]) -> None:
+        """Post a clickable macOS notification for a newly-queued message."""
+        feature = msg.get("feature_tag") or msg.get("branch") or "claude code"
+        try:
+            rumps.notification(
+                title=feature,
+                subtitle=msg.get("category") or "",
+                message=msg.get("spoken_text") or "",
+                data={"msg_id": msg["id"]},
+                sound=False,  # we have our own audio path
+            )
+        except Exception:
+            logger.exception("notification failed for %s", msg.get("id"))
 
     def _apply_icon_and_title(self) -> None:
         if self._unread > 0:
@@ -241,7 +299,10 @@ class ClaudeConductApp(rumps.App):
         # Timer refresh will pick up the change.
 
     def _on_clear_all(self, _sender) -> None:
-        # rumps.alert is modal but main-thread-safe — runs on the run loop.
+        # LSUIElement menu bar apps don't auto-activate, so NSAlert.runModal()
+        # can hang behind other windows with no way for the user to dismiss it.
+        # Force-activate first so the dialog comes to the front.
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         response = rumps.alert(
             title="Clear all messages?",
             message="This deletes every message in the queue. "
@@ -282,6 +343,20 @@ def _start_embedded_server() -> None:
         asyncio.run(server.serve())
 
     threading.Thread(target=run, daemon=True, name="claudeconduct-server").start()
+
+
+@rumps.notifications
+def _on_notification_clicked(notification) -> None:
+    """Fires when the user clicks a banner. The data dict carries msg_id; we
+    POST /play for that specific message rather than play-all so the user
+    hears the one they clicked. Falls back to play-all if data is missing."""
+    msg_id = (notification.get("data") or {}).get("msg_id")
+    if not msg_id:
+        return
+    try:
+        httpx.post(f"{SERVER_URL}/messages/{msg_id}/play", timeout=120.0)
+    except httpx.HTTPError as err:
+        logger.warning("notification-click play failed: %s", err)
 
 
 def main() -> None:

@@ -173,24 +173,46 @@ letter-by-letter. So:
   - Spell out small numbers under 20 ("three deploys", not "3 deploys")
   - Avoid unit symbols and number ranges altogether where possible
 
-Most turns should NOT play — only events with concrete user impact get spoken.
+Most turns should NOT play. The user only wants to hear about: meaningful
+DECISIONS (theirs to make), PROGRESS (work that landed and is verified),
+or things that have been TESTED. Everything else is noise.
 
 Keep these:
-- NEEDS_YOU: the user has to do something next ("come and test", "approve", "review", "make a call on X")
-- MILESTONE: a big-picture moment — major feature shipped, big refactor landed, strategic decision point, "this is significant", a milestone worth pausing on even if no action needed
-- NOTABLE: smaller customer-facing or strategic event ("deployed to prod", "feature is live", "outage resolved")
-- BLOCKED: something failed or is stuck and waiting on the user ("CI red", "deploy broken", "smoke test failed")
+- NEEDS_YOU: a decision or action is genuinely on the user. They have to
+  approve, review, choose, or test something Claude cannot do alone.
+- MILESTONE: a big-picture moment — major feature shipped AND verified,
+  strategic pivot, first reference customer, first revenue, big launch.
+- NOTABLE: a smaller user-visible event that has actually completed and
+  been verified ("deployed to prod and smoke-tested", "feature live and
+  confirmed working", "outage resolved and verified"). The work must be
+  DONE and TESTED — not "deploying", not "should be live", not "if CI passes".
+- BLOCKED: work is stuck and Claude cannot proceed without the user
+  ("permission needed", "credentials missing", "user must decide between X
+  and Y", "test fails and I don't know why"). A failure Claude is actively
+  retrying or investigating is NOT blocked — that's SILENT.
 
-Drop everything else as SILENT:
-- routine merges, CI green, deploys-in-progress, builds running
-- "I will now…", "still working on…", "polling for…", "monitoring…"
-- internal cleanups, worktree removed, branches deleted
-- summaries of work that produced no customer-visible change
-- "standing by", acknowledgements, "let me know"
-- bug fixes that aren't user-visible yet
-- "found the root cause" without a shipped fix
+Drop everything else as SILENT. The bar is HIGH. When in doubt, SILENT.
+- ANY in-flight work: "retesting", "bumped timeout", "trying again",
+  "investigating", "monitoring CI", "polling for", "waiting to see",
+  "should pass next time"
+- ANY routine pipeline chatter: CI green, CI red but retrying, deploy
+  starting, build running, tests running
+- Routine merges, branch deletes, worktree cleanup, file moves
+- "I will now…", "still working on…", "found the root cause" (without a
+  shipped+verified fix), "standing by", "let me know"
+- Bug fixes that aren't user-visible yet, or aren't verified yet
+- Summaries of internal work with no shipped outcome
+- Acknowledgements, status updates, progress-without-completion
 
-MILESTONE bar is HIGH — reserve for genuine "this is a big deal" moments (first reference customer shipped, pivot decision made, major architecture in place, first revenue, big launch). If unsure between MILESTONE and NOTABLE, pick NOTABLE.
+Two tests for the keep/drop call:
+  1. "Is the work DONE and VERIFIED, or does the user have to act?"
+     If neither — SILENT.
+  2. "Will the user be annoyed to hear this while doing something else?"
+     If yes — SILENT.
+
+MILESTONE bar is HIGH — reserve for genuine "this is a big deal" moments.
+If unsure between MILESTONE and NOTABLE, pick NOTABLE. If unsure between
+NOTABLE and SILENT, pick SILENT.
 
 Output ONLY a JSON object on a single line:
 {"category": "NEEDS_YOU|MILESTONE|NOTABLE|BLOCKED|SILENT", "summary": "<imperative one-liner, max 10 words>"}
@@ -210,12 +232,26 @@ JSON:"""
 
 
 _TAG_PROMPT = (
-    "Read this assistant reply and return a 2-3 word feature label that "
-    "describes WHAT the work is about (not what happened in this turn). "
-    "Lowercase. No punctuation. No filler like 'the' or 'a'. Examples: "
-    "'spark survey', 'auth callback', 'release pipeline', 'hubspot sync'. "
-    "If the reply is just an acknowledgement with no feature context, "
-    "return the literal word 'general'. Output ONLY the label, nothing else.\n\n"
+    "Return a 2-3 word label naming the FEATURE, PRODUCT, or BUG being "
+    "worked on — the durable subject that would still make sense a week "
+    "later. Not what happened this turn, not the tool or technique used.\n\n"
+    "Good (subject of the work):\n"
+    "  'spark survey', 'auth callback', 'release pipeline', 'hubspot sync',\n"
+    "  'realtime auth', 'menubar app', 'audio inbox', 'onboarding flow'\n\n"
+    "Bad (describes the action or this turn, not the subject):\n"
+    "  'app bundling macos' → use 'menubar app' (the subject being bundled)\n"
+    "  'dialog hang fix' → use 'menubar app' (the thing with the bug)\n"
+    "  'permission grant' → use the app/feature needing the permission\n"
+    "  'code review', 'debugging', 'testing', 'refactor', 'investigation' —\n"
+    "    these are activities, not subjects. Name what's being reviewed/tested.\n"
+    "  'ci monitoring' is OK only if CI itself is the project; otherwise name\n"
+    "    the feature whose tests are running.\n\n"
+    "Rules:\n"
+    "- Lowercase, no punctuation, no filler ('the', 'a', 'fix', 'update')\n"
+    "- Name the SUBJECT (the noun under discussion), not the VERB\n"
+    "- If the reply is just an acknowledgement with no feature context, "
+    "return the literal word 'general'\n"
+    "- Output ONLY the label, nothing else\n\n"
     "<reply>\n{text}\n</reply>\n\n"
     "Label:"
 )
@@ -248,9 +284,10 @@ def triage(
     """
     api_key = api_key or get_api_key()
     if not api_key or not reply_text.strip():
-        # Fail-open: if Haiku is unavailable, keep the message as NOTABLE
-        # so we don't silently lose context. Better noisy than missing an ask.
-        return {"category": CATEGORY_NOTABLE, "summary": _truncate_fallback(reply_text, None)}
+        # Fail-closed: without triage we can't tell signal from noise, and
+        # the user has been clear that noise is worse than missing one ask.
+        # The full transcript is still in the queue db for later review.
+        return {"category": CATEGORY_SILENT, "summary": ""}
 
     body = {
         "model": _MODEL,
@@ -277,7 +314,8 @@ def triage(
         return _parse_triage_response(raw, reply_text)
     except (httpx.HTTPError, KeyError, IndexError, ValueError) as err:
         logger.warning("haiku triage failed: %s", err)
-        return {"category": CATEGORY_NOTABLE, "summary": _truncate_fallback(reply_text, None)}
+        # Fail-closed — see comment in the api_key check above.
+        return {"category": CATEGORY_SILENT, "summary": ""}
 
 
 def _parse_triage_response(raw: str, reply_text: str) -> dict:
@@ -290,11 +328,11 @@ def _parse_triage_response(raw: str, reply_text: str) -> dict:
     match = re.search(r"\{[^{}]*\"category\"[^{}]*\}", raw, re.DOTALL)
     if not match:
         logger.warning("triage: no JSON in response: %s", raw[:200])
-        return {"category": CATEGORY_NOTABLE, "summary": _truncate_fallback(reply_text, None)}
+        return {"category": CATEGORY_SILENT, "summary": ""}
     try:
         obj = json.loads(match.group(0))
     except json.JSONDecodeError:
-        return {"category": CATEGORY_NOTABLE, "summary": _truncate_fallback(reply_text, None)}
+        return {"category": CATEGORY_SILENT, "summary": ""}
 
     category = (obj.get("category") or "").strip().upper()
     if category not in _VALID_CATEGORIES:

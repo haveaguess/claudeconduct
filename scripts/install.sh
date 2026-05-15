@@ -49,6 +49,17 @@ cp "$REPO/assets/icon-active.png" "$HOME/.grobot/assets/"
 cp "$REPO/assets/icon-empty-template.png" "$HOME/.grobot/assets/"
 echo "→ copied icons to ~/.grobot/assets"
 
+# --- 2b. Build + install the signed .app bundle ----------------------------
+# Running as a real .app gives macOS a stable code-signed identity for
+# Accessibility, Notifications, and TCC — without that, every launch can be
+# treated as a fresh "Python" process and permissions silently reset.
+echo "→ building signed claudeconduct.app"
+"$REPO/scripts/build_app.sh" >/dev/null
+mkdir -p "$HOME/Applications"
+rm -rf "$HOME/Applications/claudeconduct.app"
+cp -R "$REPO/dist/claudeconduct.app" "$HOME/Applications/"
+echo "→ installed ~/Applications/claudeconduct.app"
+
 # --- 3. Symlink the hook ---------------------------------------------------
 if [[ -L "$HOOK_DST" ]]; then
   echo "→ hook symlink already in place: $HOOK_DST"

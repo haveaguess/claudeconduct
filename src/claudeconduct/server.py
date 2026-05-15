@@ -157,8 +157,16 @@ def create_app(
                 id=None, spoken_text="", feature_tag=tag, category=category,
             )
 
-        # spoken_text override still wins (used by tests / direct posts)
-        spoken = req.spoken_text or summary or _truncate_with_tag(req.transcript, tag)
+        # spoken_text override still wins (used by tests / direct posts).
+        # When triage gives us a summary, prefix it with the feature tag so the
+        # audio identifies which Claude Code session is talking — otherwise
+        # multiple queued messages blur together.
+        if req.spoken_text:
+            spoken = req.spoken_text
+        elif summary:
+            spoken = f"{tag}: {summary}" if tag else summary
+        else:
+            spoken = _truncate_with_tag(req.transcript, tag)
 
         msg = db.Message(
             session_id=req.session_id,
