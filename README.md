@@ -13,31 +13,59 @@ that are stuck on you.
 
 ## Quickstart
 
+Recommended path — install via the [Claude Code plugin system](https://docs.claude.com/en/docs/claude-code/plugins).
+The repo *is* the plugin marketplace:
+
+```
+/plugin marketplace add haveaguess/claudeconduct
+/plugin install claudeconduct@claudeconduct
+/claudeconduct-setup
+```
+
+`/claudeconduct-setup` is a slash command bundled in the plugin — it
+walks Claude through the heavy install (menu bar app, launchd agents,
+kokoro TTS) under your normal Bash-tool consent. Five-ish minutes the
+first time, mostly the kokoro model download.
+
+You'll still need to do three things by hand that the installer can't:
+
+- **Gatekeeper:** the bundled `.app` is ad-hoc signed (no Apple
+  Developer cert), so the first time you launch `~/Applications/claudeconduct.app`
+  macOS will block it. **Right-click → Open**, confirm once, and macOS
+  remembers.
+- **System Settings → Privacy & Security:**
+  - **Accessibility** → enable `claudeconduct` (needed for the `§`
+    global hotkey).
+  - **Notifications** → allow `claudeconduct` (clickable banners).
+  - **Automation** → on first click of a queued message, accept the
+    `claudeconduct → iTerm` prompt (so clicks jump to the source tab).
+- **API key:** put `ANTHROPIC_API_KEY=sk-ant-...` in `~/.grobot/.env`
+  (template at `.env.example`) — or export it in your shell. Without
+  a key every turn is dropped as SILENT.
+
+### Manual install (for hacking on it)
+
+If you'd rather not use the plugin and just run the scripts directly:
+
 ```bash
-git clone https://github.com/<your-org>/claudeconduct.git
+git clone https://github.com/haveaguess/claudeconduct.git
 cd claudeconduct
-cp .env.example .env       # then edit .env and set ANTHROPIC_API_KEY
+cp .env.example ~/.grobot/.env  # then edit and set ANTHROPIC_API_KEY
 ./scripts/install.sh
 ```
 
-First launch: macOS will block the app with a Gatekeeper warning
-because the bundle is ad-hoc signed (no Apple Developer cert). Find
-`claudeconduct.app` in `~/Applications/`, **right-click → Open**, and
-confirm. macOS remembers the choice. Then:
+The script patches `~/.claude/settings.json` to register the Stop hook
+when it's run this way. When invoked via the plugin (`$CLAUDE_PLUGIN_ROOT`
+set) it skips the patch — the plugin owns the hook registration.
 
-- **System Settings → Privacy & Security → Accessibility** — enable
-  `claudeconduct` (needed for the `§` global hotkey).
-- **System Settings → Notifications → claudeconduct** — allow
-  notifications (so clickable banners work).
-
-## What `install.sh` does
+## What the installer does
 
 | Step | Why |
 |---|---|
 | Creates `~/.grobot/venv/` and installs the project | Runtime venv outside `~/Documents/` (macOS TCC blocks launchd-spawned processes from reading protected dirs) |
 | Installs the kokoro TTS server at `~/.grobot/kokoro/` | Local TTS endpoint on port 8880 — `scripts/install_kokoro.sh` clones [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) and registers a launchd agent. Skipped if kokoro is already up. |
 | Builds and signs `claudeconduct.app` | py2app alias-mode bundle with ad-hoc codesign so macOS gives the menu bar a stable identity for Accessibility / Notifications / TCC |
-| Adds a `stop-queue.sh` Stop hook to `~/.claude/settings.json` | This is what feeds the queue — every Claude Code turn-end POSTs to the local server |
+| Registers the Stop hook | Via the plugin's `hooks/hooks.json` (or `~/.claude/settings.json` if you ran the script manually) — every Claude Code turn-end POSTs to the local server |
 | Registers two launchd agents | `com.claudeconduct.menubar` and `com.claudeconduct.kokoro` — both start at login and restart on crash |
 
 Re-runs are idempotent.
@@ -56,6 +84,20 @@ works, but nothing is queued. The real `.env` file is gitignored;
 `.env.example` is the template.
 
 ## Uninstall
+
+Via the plugin:
+
+```
+/claudeconduct-uninstall
+/plugin remove claudeconduct@claudeconduct
+```
+
+`/claudeconduct-uninstall` runs `scripts/uninstall.sh` for you (and
+asks before tearing down kokoro). `/plugin remove` then unloads the
+Stop hook registration. Run them in that order — the plugin removal
+alone doesn't tear down the launchd agents or the `.app` bundle.
+
+Or directly:
 
 ```bash
 ./scripts/uninstall.sh                # menu bar + hook only
@@ -102,7 +144,12 @@ bar with it. Fine for a local-only tool.
 | `src/claudeconduct/classify.py` | Haiku triage + feature-tag prompts, key lookup |
 | `src/claudeconduct/server.py` | FastAPI app — POST/GET messages, play, settings |
 | `src/claudeconduct/menubar.py` | rumps menu bar UI, global hotkey, notifications |
-| `hooks/stop-queue.sh` | Claude Code Stop hook (symlinked into `~/.claude/hooks/`) |
+| `hooks/stop-queue.sh` | Claude Code Stop hook — POSTs each turn-end to the local server |
+| `hooks/hooks.json` | Plugin hook manifest — registers `stop-queue.sh` when the plugin loads |
+| `.claude-plugin/marketplace.json` | Makes this repo a Claude Code marketplace |
+| `.claude-plugin/plugin.json` | Plugin metadata (name, version, author) |
+| `commands/claudeconduct-setup.md` | `/claudeconduct-setup` slash command — runs the installer |
+| `commands/claudeconduct-uninstall.md` | `/claudeconduct-uninstall` slash command |
 | `scripts/install.sh` | End-to-end installer |
 | `scripts/install_kokoro.sh` | Stands up Kokoro-FastAPI on port 8880 |
 | `scripts/build_app.sh` | Builds + ad-hoc signs `claudeconduct.app` |
